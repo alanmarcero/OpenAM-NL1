@@ -1,4 +1,4 @@
-#include "emu/NordLead1Board.h"
+#include "NordLead1Board.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
