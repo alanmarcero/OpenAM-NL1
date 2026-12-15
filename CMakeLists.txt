@@ -3,9 +3,6 @@ cmake_minimum_required(VERSION 3.22)
 
 if(APPLE)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
-    if(NOT CMAKE_OSX_ARCHITECTURES)
-        set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "" FORCE)
-    endif()
 endif()
 if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -18,6 +15,10 @@ project(OpenAMNL1 VERSION ${NL1_VERSION} LANGUAGES C CXX)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+include(OpenAMSuite)
+include(CTest)
 
 # Pure C++17 hardware emulator core (zero UI/JUCE dependencies)
 add_library(nl1_core STATIC
@@ -35,10 +36,17 @@ option(NL1_BUILD_TESTS "Build CPU, DSP56002, and Nord Lead 1 hardware tests" ON)
 if(NL1_BUILD_TESTS)
     add_executable(test_68331 tests/test_68331.cpp)
     target_link_libraries(test_68331 PRIVATE nl1_core)
+    add_test(NAME test_68331 COMMAND test_68331)
+
     add_executable(test_dsp56002 tests/test_dsp56002.cpp)
     target_link_libraries(test_dsp56002 PRIVATE nl1_core)
+    add_test(NAME test_dsp56002 COMMAND test_dsp56002)
+
     add_executable(test_nl1_hw tests/test_nl1_hw.cpp)
     target_link_libraries(test_nl1_hw PRIVATE nl1_core)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/roms/nord_lead_1_v270.bin")
+        add_test(NAME test_nl1_hw COMMAND test_nl1_hw WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    endif()
 endif()
 
 option(NL1_BUILD_PLUGIN "Build JUCE 8 VST3 & Standalone synthesizer plugin" ON)
@@ -76,7 +84,7 @@ if(NL1_BUILD_PLUGIN)
         NEEDS_MIDI_INPUT TRUE
         NEEDS_MIDI_OUTPUT TRUE
         IS_MIDI_EFFECT FALSE
-        EDITOR_WANTS_KEYBOARD_FOCUS TRUE
+        EDITOR_WANTS_KEYBOARD_FOCUS FALSE
         COPY_PLUGIN_AFTER_BUILD FALSE
         VST3_CATEGORIES Instrument Synth
         AU_MAIN_TYPE kAudioUnitType_MusicDevice
@@ -114,17 +122,10 @@ if(NL1_BUILD_PLUGIN)
         PUBLIC
             juce::juce_recommended_config_flags)
 
-    if(APPLE)
-        # Re-sign after JUCE generates bundle resources (e.g. VST3 moduleinfo.json) so codesign --verify passes
-        foreach(_nl1_bundle_target OpenAMNL1_VST3 OpenAMNL1_AU OpenAMNL1_Standalone)
-            if(TARGET ${_nl1_bundle_target})
-                add_custom_command(TARGET ${_nl1_bundle_target} POST_BUILD
-                    COMMAND codesign --force --deep --sign - "$<TARGET_BUNDLE_DIR:${_nl1_bundle_target}>"
-                    COMMENT "Ad-hoc re-signing ${_nl1_bundle_target} bundle"
-                    VERBATIM)
-            endif()
-        endforeach()
-    endif()
+    openam_configure_audio_drivers(OpenAMNL1)
+    openam_attach_low_latency_standalone(OpenAMNL1 "${CMAKE_CURRENT_SOURCE_DIR}/src/suite/LowLatencyStandaloneApp.cpp")
+    openam_add_clap_target(OpenAMNL1 "com.alanmarcero.openamnl1" instrument synthesizer polyphonic stereo)
+    openam_sign_macos_bundles(OpenAMNL1)
 
     option(NL1_SNAPSHOT "Build offscreen PNG UI screenshot renderer" ON)
     if(NL1_SNAPSHOT)
@@ -145,5 +146,6 @@ if(NL1_BUILD_PLUGIN)
             juce::juce_audio_utils
             juce::juce_gui_extra
             juce::juce_recommended_config_flags)
+        add_test(NAME nl1_ui_suite_checks COMMAND OpenAMNL1Shot --verify-ui)
     endif()
 endif()

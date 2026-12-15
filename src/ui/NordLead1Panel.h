@@ -40,6 +40,9 @@ public:
     juce::Rectangle<float> keyCenterRect(int key0to48) const;
 
     std::function<void(float)> onScaleRequest;
+    std::function<void(const juce::String& name, const juce::String& value, int cc, bool locked, bool learning, const juce::String& desc)> onHoverInfo;
+    void setQwertyEnabled(bool enabled) noexcept { qwertyEnabled_ = enabled; setWantsKeyboardFocus(enabled); }
+    void setScrollWheelEnabled(bool enabled) noexcept { scrollWheelEnabled_ = enabled; }
 
 private:
     enum class GlyphKind {
@@ -167,6 +170,8 @@ private:
     float modDragStartVal_ = 0.0f;
     bool shiftLatched_ = false;
     bool morphLatched_ = false;
+    bool qwertyEnabled_ = false;
+    bool scrollWheelEnabled_ = true;
     int activeMouseKey_ = -1;
     float activeScale_ = 1.0f;
     std::array<bool, 24> qwertyDown_{};

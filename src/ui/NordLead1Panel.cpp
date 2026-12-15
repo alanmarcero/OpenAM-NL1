@@ -1812,6 +1812,24 @@ void NordLead1Panel::mouseMove(const juce::MouseEvent& e) {
         hoverUtil_ = nu;
         hoverPitch_ = np;
         hoverMod_ = nm;
+        if (onHoverInfo) {
+            if (nk >= 0) {
+                const auto& k = knobs_[size_t(nk)];
+                float cur = k.defaultVal;
+                if (auto* p = proc_.apvts().getRawParameterValue(k.paramId)) cur = proc_.midiCc().valueFor(p);
+                onHoverInfo(k.label, formatKnobValue(k, cur), proc_.midiCc().assignment(k.paramId),
+                            proc_.midiCc().isLocked(k.paramId), proc_.midiCc().isLearning(k.paramId),
+                            "Right-click or Alt-click for Lock Param, MIDI Learn, Value, Reset, or Enter Value");
+            } else if (nb >= 0) {
+                onHoverInfo(buttons_[size_t(nb)].label, "Button", -1, false, false, "Hardware front-panel button");
+            } else if (np) {
+                onHoverInfo("Pitch Stick", juce::String::formatted("%+.0f%%", snap_.pitchStick * 100.0f), -1, false, false, "Wooden Pitch Stick (Shift for fine bend)");
+            } else if (nm) {
+                onHoverInfo("Mod Wheel", juce::String::formatted("%.0f%%", snap_.modWheel * 100.0f), 1, false, false, "Stone Mod Wheel (double-click to reset)");
+            } else {
+                onHoverInfo({}, {}, -1, false, false, {});
+            }
+        }
         repaint();
     }
     const bool interactive = (nk >= 0 || nb >= 0 || nu >= 0 || np || nm || onKey);
@@ -1828,39 +1846,19 @@ void NordLead1Panel::mouseExit(const juce::MouseEvent&) {
 void NordLead1Panel::showKnobContextMenu(int knobIndex) {
     if (knobIndex < 0 || knobIndex >= int(knobs_.size())) return;
     const auto& k = knobs_[size_t(knobIndex)];
-    float cur = k.defaultVal;
-    if (auto* p = proc_.apvts().getRawParameterValue(k.paramId)) cur = p->load();
-
-    juce::PopupMenu menu;
-    menu.setLookAndFeel(&getLookAndFeel());
-    menu.addSectionHeader(k.label + " (" + formatKnobValue(k, cur) + ")");
-    menu.addItem(1, "Reset to Default (" + formatKnobValue(k, k.defaultVal) + ")");
-    menu.addItem(2, "Set to Minimum (0%)");
-    menu.addItem(3, "Set to Center (50%)");
-    menu.addItem(4, "Set to Maximum (100%)");
-
-    const int adc = k.adcCh;
-    const float defVal = k.defaultVal;
-    juce::Component::SafePointer<NordLead1Panel> safeThis(this);
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withMousePosition(),
-        [safeThis, adc, defVal](int choice) {
-            if (safeThis == nullptr || choice <= 0) return;
-            if (choice == 1) safeThis->proc_.uiSetKnobAdc(adc, defVal);
-            if (choice == 2) safeThis->proc_.uiSetKnobAdc(adc, 0.0f);
-            if (choice == 3) safeThis->proc_.uiSetKnobAdc(adc, 0.5f);
-            if (choice == 4) safeThis->proc_.uiSetKnobAdc(adc, 1.0f);
-            safeThis->refreshSnapshot();
-        });
+    proc_.midiCc().showMenu(k.paramId, *this);
 }
 
 void NordLead1Panel::mouseDown(const juce::MouseEvent& e) {
-    grabKeyboardFocus();
+    if (qwertyEnabled_)
+        grabKeyboardFocus();
     const auto pt = e.position;
     const bool rightClick = e.mods.isRightButtonDown() || e.mods.isPopupMenu();
+    const bool popupTrigger = rightClick || e.mods.isAltDown();
 
     for (int i = 0; i < int(knobs_.size()); ++i) {
         if (!knobs_[size_t(i)].bounds.expanded(5.0f).contains(pt)) continue;
-        if (rightClick) {
+        if (popupTrigger) {
             showKnobContextMenu(i);
             return;
         }
@@ -1875,7 +1873,7 @@ void NordLead1Panel::mouseDown(const juce::MouseEvent& e) {
         return;
     }
 
-    if (rightClick || !e.mods.isLeftButtonDown()) return;
+    if (popupTrigger || !e.mods.isLeftButtonDown()) return;
 
     for (const auto& ub : utilBtns_) {
         if (!ub.bounds.contains(pt)) continue;
@@ -2011,6 +2009,9 @@ void NordLead1Panel::mouseDrag(const juce::MouseEvent& e) {
 }
 
 void NordLead1Panel::mouseUp(const juce::MouseEvent&) {
+    if (draggingKnob_ >= 0 && draggingKnob_ < int(knobs_.size())) {
+        proc_.recordUndoSnapshot(knobs_[size_t(draggingKnob_)].paramId);
+    }
     draggingKnob_ = -1;
     if (draggingPitch_) {
         draggingPitch_ = false;
@@ -2038,6 +2039,8 @@ void NordLead1Panel::mouseDoubleClick(const juce::MouseEvent& e) {
 }
 
 void NordLead1Panel::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) {
+    if (!scrollWheelEnabled_)
+        return;
     for (const auto& k : knobs_) {
         if (!k.bounds.expanded(5.0f).contains(e.position)) continue;
         float cur = k.defaultVal;
@@ -2055,6 +2058,8 @@ void NordLead1Panel::mouseWheelMove(const juce::MouseEvent& e, const juce::Mouse
 }
 
 bool NordLead1Panel::keyStateChanged(bool) {
+    if (!qwertyEnabled_)
+        return false;
     bool handled = false;
     for (int i = 0; i < 24; ++i) {
         const bool down = juce::KeyPress::isKeyCurrentlyDown(kQwertyKeys[i]);

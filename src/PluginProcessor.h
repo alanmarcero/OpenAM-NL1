@@ -2,15 +2,29 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "NordLead1Board.h"
+#include "suite/AbSlots.h"
+#include "suite/ExtendedSettings.h"
+#include "suite/LastSessionState.h"
+#include "suite/LockFreeQueue.h"
+#include "suite/MidiCcMapping.h"
+#include "suite/MidiOutFramer.h"
+#include "suite/ParameterUndo.h"
+#include "suite/PatchBankManager.h"
+#include "suite/PostFxRack.h"
+#include "suite/SafetyLimiter.h"
+#include "suite/StandaloneAudioBridge.h"
+#include "suite/WavDragButton.h"
 #include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
 class OpenAmNl1Processor : public juce::AudioProcessor,
-                           private juce::AudioProcessorValueTreeState::Listener {
+                           private juce::AudioProcessorValueTreeState::Listener,
+                           private juce::Timer {
 public:
     static constexpr int kScopeSize = 256;
 
@@ -65,6 +79,11 @@ public:
         std::array<float, kScopeSize> scopeL{};
         std::array<float, kScopeSize> scopeR{};
         uint64_t dspInstructions = 0;
+        float limiterGrDb = 0.0f;
+        bool clipped = false;
+        float cpuLoadPct = 0.0f;
+        juce::String romSha256;
+        juce::String romCrc32;
     };
 
     OpenAmNl1Processor();
@@ -99,9 +118,13 @@ public:
     bool autoDiscoverAndLoadRom();
     bool loadSysexFile(const juce::File& file);
     bool exportEepromDump(const juce::File& file);
+    bool exportCurrentSysex(const juce::File& file);
+    bool importPcmciaCard(const juce::File& file);
     juce::String getRomPath() const;
+    juce::String getRomSha256() const;
+    juce::String getRomCrc32Hex() const;
 
-    // Live Hardware Front-Panel Interaction (called from UI thread)
+    // Live Hardware Front-Panel Interaction (lock-free UI -> Audio SPSC queue!)
     void uiPressButton(int bitIndex, bool pressed);
     void uiTapButton(int bitIndex, int holdMs = 45);
     void uiSetKnobAdc(int adcChannel, float norm01);
@@ -112,6 +135,37 @@ public:
     void uiSetExpansion12Voice(bool enable12v);
     void uiHardReset(bool authenticColdBoot = false);
     void uiSelectProgram(int program0to98);
+    void sendPanic();
+
+    // Commercial Suite API
+    MidiCcMapping& midiCc() noexcept { return midiCc_; }
+    const MidiCcMapping& midiCc() const noexcept { return midiCc_; }
+    suite::PatchBankManager& patchBankManager() noexcept { return patchManager_; }
+    void syncPatchBankManager();
+    juce::String currentPatchUri() const;
+    bool isPatchDirty() noexcept;
+    void revertCurrentPatch();
+    void mutateCurrentPatch(float amount01, uint32_t seed = 0);
+    void copyPatchToClipboard();
+    bool pastePatchFromClipboard();
+
+    void recordUndoSnapshot(const juce::String& groupTag = {});
+    bool canUndo() const noexcept { return undoManager_.canUndo(); }
+    bool canRedo() const noexcept { return undoManager_.canRedo(); }
+    bool performUndo();
+    bool performRedo();
+
+    int abActiveSlot() const noexcept { return abSlots_.activeSlot(); }
+    void selectAbSlot(int slot);
+    void copyActiveAbSlot();
+
+    suite::ExtendedSettings getExtendedSettings() const;
+    void applyExtendedSettings(const suite::ExtendedSettings& settings, bool markDirty = true);
+    bool saveDefaultPreferences() const;
+    const suite::MtsEspClient& mtsClient() const noexcept { return mtsClient_; }
+    juce::File renderPreviewWav();
+    suite::LastSessionState& lastSessionForTesting() noexcept { return lastSession_; }
+    void markSessionStateDirty() noexcept { lastSession_.markDirty(); }
 
     UiSnapshot getUiSnapshot() const;
     juce::AudioProcessorValueTreeState& apvts() { return apvts_; }
@@ -121,29 +175,101 @@ public:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
 private:
+    enum class HwCmdKind : uint8_t {
+        PressButton = 0,
+        TapButton,
+        SetKnobAdc,
+        SetPitchStick,
+        SetModWheel,
+        SetKeybedKey,
+        SendMidiNote,
+        SelectProgram,
+        Panic
+    };
+
+    struct HwCommand {
+        HwCmdKind kind = HwCmdKind::Panic;
+        int arg1 = 0;
+        int arg2 = 0;
+        float fval = 0.0f;
+    };
+
+    struct UiSnapshotPod {
+        bool romLoaded = false;
+        bool expansion12Voice = true;
+        int detectedVoices = 0;
+        char romLabel[64]{};
+        uint8_t displayRaw[2]{ 0, 0 };
+        char displayText[8]{ ' ', ' ', '\0' };
+        uint64_t ledMask = 0;
+        uint32_t buttonMask = 0;
+        uint64_t activeNotesLo = 0;
+        uint64_t activeNotesHi = 0;
+        float peakL = 0.0f;
+        float peakR = 0.0f;
+        float pitchStick = 0.0f;
+        float modWheel = 0.0f;
+        std::array<float, kScopeSize> scopeL{};
+        std::array<float, kScopeSize> scopeR{};
+        uint64_t dspInstructions = 0;
+        float limiterGrDb = 0.0f;
+        bool clipped = false;
+        float cpuLoadPct = 0.0f;
+    };
+
     void parameterChanged(const juce::String& parameterID, float newValue) override;
+    void timerCallback() override;
+    void drainUiCommandsOnAudio() noexcept;
+    void syncHostMidiClock(int numSamples) noexcept;
     bool loadRomBytesInternal(const uint8_t* data, size_t len, const juce::String& label, const juce::File& sourceFile);
     void pushAllParametersToBoardLocked();
-    void updateUiSnapshotLocked();
-    int nextTapExpirySampleLocked(int maxSamples) const;
-    bool advanceTapsLocked(int samples);
+    void publishUiSnapshot() noexcept;
+    int nextTapExpirySampleLocked(int maxSamples) const noexcept;
+    bool advanceTapsLocked(int samples) noexcept;
     void saveLastRomPath(const juce::File& file);
     juce::File readLastRomPath() const;
+    juce::MemoryBlock captureKnobStateBlob();
+    void applyKnobStateBlob(const juce::MemoryBlock& blob);
+    void refreshAudioThreadSettings();
 
-    mutable juce::CriticalSection boardLock_;
+    mutable juce::CriticalSection boardLock_; // Offline lifecycle ops ONLY (ROM load, state load, hard reset)
+    std::atomic<bool> boardSwapBusy_{ false };
     std::unique_ptr<nl1::NordLead1Board> board_;
     juce::AudioProcessorValueTreeState apvts_;
+    MidiCcMapping midiCc_;
 
+    mutable std::mutex metaMutex_;
     juce::String romLabel_{ "NO ROM" };
     juce::String romPath_;
-    int currentProgram_ = 0;
+    juce::String romSha256_;
+    juce::String romCrc32Hex_;
+    std::atomic<int> currentProgram_{ 0 };
 
-    // Pending momentary UI button taps (countdown in audio frames so firmware debouncer sees clean edge)
+    // Lock-free UI -> Audio command FIFO & Audio -> UI triple-buffered POD snapshot
+    suite::SpscRing<HwCommand, 256> uiCmdQueue_;
+    mutable suite::TripleBuffer<UiSnapshotPod> snapTripleBuf_;
+    std::atomic<uint32_t> uiButtonMaskShadow_{ 0 };
+    std::atomic<uint64_t> uiActiveNotesLoShadow_{ 0 };
+    std::atomic<uint64_t> uiActiveNotesHiShadow_{ 0 };
+    std::atomic<float> uiPitchStickShadow_{ 0.0f };
+    std::atomic<float> uiModWheelShadow_{ 0.0f };
+    std::atomic<bool> uiShadowDirty_{ false };
+
+    // Fixed-capacity RT tap timers (zero heap allocation in processBlock!)
     struct TapTimer {
         int bit = -1;
         int samplesLeft = 0;
     };
-    std::vector<TapTimer> activeTaps_;
+    static constexpr int kMaxActiveTaps = 32;
+    std::array<TapTimer, kMaxActiveTaps> activeTaps_{};
+    int activeTapCount_ = 0;
+
+    // Zero-allocation streaming MIDI Out / SysEx framer
+    suite::MidiOutFramer<8192> midiOutFramer_;
+
+    // DAW Tempo / Transport -> MC68331 MIDI Clock bridge (0xF8 / 0xFA / 0xFC)
+    bool hostWasPlaying_ = false;
+    double midiClockAccumSamples_ = 0.0;
 
     // Live audio metering & oscilloscope
     std::array<float, kScopeSize> scopeRingL_{};
@@ -151,15 +277,30 @@ private:
     int scopeWritePos_ = 0;
     float peakHoldL_ = 0.0f;
     float peakHoldR_ = 0.0f;
-    float outputGainLinear_ = 1.85f; // +5.3 dB analog output staging with gentle soft limiter
+    std::atomic<float> outputGainLinear_{ 1.85f };
     uint64_t activeNotesLo_ = 0;
     uint64_t activeNotesHi_ = 0;
     float pitchStickUi_ = 0.0f;
     float modWheelUi_ = 0.0f;
     double currentSampleRate_ = 48000.0;
+    std::atomic<float> cpuLoadPct_{ 0.0f };
+    std::atomic<int> desiredLatencySamples_{ 0 };
 
-    mutable juce::SpinLock snapLock_;
-    UiSnapshot snapshot_;
+    // Commercial Suite modules
+    mutable std::mutex settingsMutex_;
+    suite::ExtendedSettings extSettings_;
+    suite::TripleBuffer<suite::RtSettings> rtSettingsBuf_;
+    suite::RtSettings rtSettingsAudio_{};
+    suite::MtsEspClient mtsClient_;
+    suite::SafetyLimiter safetyLimiter_;
+    suite::PostFxRack postFx_;
+    suite::PatchBankManager patchManager_{ "OpenAM-NL1" };
+    suite::StateUndoManager undoManager_;
+    suite::AbCompareSlots abSlots_;
+    juce::MemoryBlock savedEditBlob_;
+    juce::MemoryBlock clipboardBlob_;
+    bool suppressUndo_ = false;
+    suite::LastSessionState lastSession_{ *this, "OpenAM-NL1" };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OpenAmNl1Processor)
 };
