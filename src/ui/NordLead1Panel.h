@@ -138,8 +138,6 @@ private:
     juce::Image chassisCache_;
     juce::Image cheekLeftCache_;
     juce::Image cheekRightCache_;
-    juce::Image stoneWheelCache_;
-    juce::Image pitchWoodCache_;
 
     std::vector<KnobItem> knobs_;
     std::vector<ButtonItem> buttons_;
