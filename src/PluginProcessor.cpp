@@ -177,11 +177,12 @@ bool OpenAmNl1Processor::loadRomBytesInternal(const uint8_t* data, size_t len,
         }
         board_->setExpansion12Voice(exp12);
         if (!board_->loadRom(data, len)) return false;
+        activeTaps_.clear();
+        board_->setButtonMask(0);
         pushAllParametersToBoardLocked();
         board_->fastBoot();
         romLabel_ = label.isNotEmpty() ? label : "NL1 v2.70";
         romPath_ = sourceFile.getFullPathName();
-        activeTaps_.clear();
         updateUiSnapshotLocked();
     }
     if (sourceFile.existsAsFile()) saveLastRomPath(sourceFile);
@@ -303,20 +304,28 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
     auto* outR = buffer.getNumChannels() > 1 ? buffer.getWritePointer(1) : nullptr;
 
     const juce::ScopedTryLock tl(boardLock_);
-    if (!tl.isLocked() || !board_ || !board_->hasRom()) {
+    if (!tl.isLocked() || !board_) {
         buffer.clear();
         return;
     }
 
-    // Service active momentary UI button taps
+    // Service active momentary UI button taps and deferred modifier releases
+    bool tapsExpired = false;
     for (auto it = activeTaps_.begin(); it != activeTaps_.end();) {
         it->samplesLeft -= numSamples;
         if (it->samplesLeft <= 0) {
             board_->setButton(it->bit, false);
             it = activeTaps_.erase(it);
-        } else {
-            ++it;
+            tapsExpired = true;
+            continue;
         }
+        ++it;
+    }
+
+    if (!board_->hasRom()) {
+        if (tapsExpired) updateUiSnapshotLocked();
+        buffer.clear();
+        return;
     }
 
     // Deliver incoming host MIDI events at sample-accurate sub-block boundaries
@@ -431,11 +440,11 @@ void OpenAmNl1Processor::updateUiSnapshotLocked() {
             if (board_->getLogicalLed(i)) lm |= (1ULL << i);
         }
         s.ledMask = lm;
-        s.buttonMask = board_->getButtonMask();
         s.dspInstructions = board_->dsp(0).getTotalInstructions()
                           + board_->dsp(1).getTotalInstructions()
                           + board_->dsp(2).getTotalInstructions();
     }
+    s.buttonMask = board_ ? board_->getButtonMask() : 0u;
     s.activeNotesLo = activeNotesLo_;
     s.activeNotesHi = activeNotesHi_;
     s.peakL = peakHoldL_;
@@ -470,16 +479,22 @@ OpenAmNl1Processor::UiSnapshot OpenAmNl1Processor::getUiSnapshot() const {
 
 void OpenAmNl1Processor::uiPressButton(int bitIndex, bool pressed) {
     const juce::ScopedLock sl(boardLock_);
-    if (!board_ || !board_->hasRom()) return;
+    if (!board_) return;
+    // Cancel any pending tap release for this bit so manual press/latch wins cleanly
+    activeTaps_.erase(
+        std::remove_if(activeTaps_.begin(), activeTaps_.end(),
+                       [bitIndex](const TapTimer& t) { return t.bit == bitIndex; }),
+        activeTaps_.end());
     board_->setButton(bitIndex, pressed);
     updateUiSnapshotLocked();
 }
 
-void OpenAmNl1Processor::uiTapButton(int bitIndex) {
+void OpenAmNl1Processor::uiTapButton(int bitIndex, int holdMs) {
     const juce::ScopedLock sl(boardLock_);
-    if (!board_ || !board_->hasRom()) return;
+    if (!board_) return;
     board_->setButton(bitIndex, true);
-    int holdSamples = std::max(1024, int(currentSampleRate_ * 0.045)); // 45 ms tactile press
+    const double holdSec = double(std::clamp(holdMs, 10, 500)) * 0.001;
+    const int holdSamples = std::max(1024, int(currentSampleRate_ * holdSec));
     for (auto& t : activeTaps_) {
         if (t.bit == bitIndex) {
             t.samplesLeft = holdSamples;
@@ -557,22 +572,28 @@ void OpenAmNl1Processor::uiSetExpansion12Voice(bool enable12v) {
     if (board_->isExpansion12Voice() == enable12v) return;
     board_->setExpansion12Voice(enable12v);
     if (board_->hasRom()) {
+        activeTaps_.clear();
+        board_->setButtonMask(0);
         pushAllParametersToBoardLocked();
         board_->fastBoot();
-        activeTaps_.clear();
     }
     updateUiSnapshotLocked();
 }
 
 void OpenAmNl1Processor::uiHardReset(bool authenticColdBoot) {
     const juce::ScopedLock sl(boardLock_);
-    if (!board_ || !board_->hasRom()) return;
+    if (!board_) return;
+    activeTaps_.clear();
+    board_->setButtonMask(0);
+    if (!board_->hasRom()) {
+        updateUiSnapshotLocked();
+        return;
+    }
     board_->reset();
     pushAllParametersToBoardLocked();
     if (!authenticColdBoot) {
         board_->fastBoot();
     }
-    activeTaps_.clear();
     updateUiSnapshotLocked();
 }
 
@@ -641,6 +662,8 @@ void OpenAmNl1Processor::setStateInformation(const void* data, int sizeInBytes) 
     } else {
         const juce::ScopedLock sl(boardLock_);
         if (board_ && board_->hasRom()) {
+            activeTaps_.clear();
+            board_->setButtonMask(0);
             pushAllParametersToBoardLocked();
             board_->reset();
             board_->fastBoot();

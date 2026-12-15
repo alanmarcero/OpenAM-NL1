@@ -341,8 +341,8 @@ void NordLead1Panel::buildLayout() {
                            { cx - dia * 0.5f, cy - dia * 0.5f, dia, dia }, def, bipolar, lHint, rHint });
     };
     auto addBtn = [&](int bit, const char* label, float x, float y, float w, float h,
-                      const char* shiftLbl = "", bool hold = false, ButtonAccent accent = ButtonAccent::Standard) {
-        buttons_.push_back({ bit, label, shiftLbl, { x, y, w, h }, hold, accent });
+                      ButtonAccent accent = ButtonAccent::Standard) {
+        buttons_.push_back({ bit, label, { x, y, w, h }, accent });
     };
     auto addLed = [&](int id, const char* label, float x, float y,
                       GlyphKind glyph = GlyphKind::None, bool labelAbove = false) {
@@ -364,9 +364,9 @@ void NordLead1Panel::buildLayout() {
 
     addLed(2, "", 153.0f, 270.0f);
     addLed(1, "", 289.0f, 270.0f);
-    addBtn(OpenAmNl1Processor::BTN_SHIFT,   "SHIFT",  55.0f,  280.0f, 60.0f, 22.0f, "", true,  ButtonAccent::ShiftWhiteFrame);
+    addBtn(OpenAmNl1Processor::BTN_SHIFT,   "SHIFT",  55.0f,  280.0f, 60.0f, 22.0f, ButtonAccent::ShiftWhiteFrame);
     addBtn(OpenAmNl1Processor::BTN_MANUAL,  "MANUAL", 123.0f, 280.0f, 60.0f, 22.0f);
-    addBtn(OpenAmNl1Processor::BTN_STORE,   "STORE",  191.0f, 280.0f, 60.0f, 22.0f, "", false, ButtonAccent::StoreCrimson);
+    addBtn(OpenAmNl1Processor::BTN_STORE,   "STORE",  191.0f, 280.0f, 60.0f, 22.0f, ButtonAccent::StoreCrimson);
     addBtn(OpenAmNl1Processor::BTN_SPECIAL, "MORPH",  259.0f, 280.0f, 60.0f, 22.0f);
 
     addLed(23, "POLY",   64.0f, 326.0f);
@@ -515,6 +515,13 @@ juce::Rectangle<float> NordLead1Panel::utilButtonBounds(const juce::String& id) 
     return {};
 }
 
+juce::Rectangle<float> NordLead1Panel::hwButtonBounds(int hwBit) const {
+    for (const auto& b : buttons_) {
+        if (b.hwBit == hwBit) return b.bounds;
+    }
+    return {};
+}
+
 juce::Rectangle<float> NordLead1Panel::keyCenterRect(int key0to48) const {
     if (key0to48 < 0 || key0to48 >= 49) return {};
     const float ww = keybedRect_.getWidth() / 29.0f;
@@ -544,6 +551,12 @@ void NordLead1Panel::refreshSnapshot() {
         return;
     }
     snap_ = proc_.getUiSnapshot();
+    if (shiftLatched_ && (snap_.buttonMask & (1u << OpenAmNl1Processor::BTN_SHIFT)) == 0) {
+        shiftLatched_ = false;
+    }
+    if (morphLatched_ && (snap_.buttonMask & (1u << OpenAmNl1Processor::BTN_SPECIAL)) == 0) {
+        morphLatched_ = false;
+    }
     repaint();
 }
 
@@ -1159,13 +1172,15 @@ void NordLead1Panel::drawNordKnob(juce::Graphics& g, const KnobItem& k, float va
                int((rad + 22.0f) * 2.0f), 13, juce::Justification::centred);
 }
 
-void NordLead1Panel::drawTactileButton(juce::Graphics& g, const ButtonItem& b, bool down, bool hovered) const {
+void NordLead1Panel::drawTactileButton(juce::Graphics& g, const ButtonItem& b, bool down, bool hovered, bool latched) const {
     const auto r = b.bounds;
 
     // Authentic Nord Lead 1 crisp white border outline accent around SHIFT
     if (b.accent == ButtonAccent::ShiftWhiteFrame) {
-        g.setColour(juce::Colour(0xE8FFFFFF));
-        g.drawRoundedRectangle(r.expanded(1.8f), 4.0f, 1.45f);
+        juce::Colour frameCol(0xE8FFFFFF);
+        if (latched) frameCol = pal::accentActive;
+        g.setColour(frameCol);
+        g.drawRoundedRectangle(r.expanded(1.8f), 4.0f, latched ? 1.85f : 1.45f);
     }
 
     g.setColour(juce::Colour(0xBC0A0C10));
@@ -1178,6 +1193,10 @@ void NordLead1Panel::drawTactileButton(juce::Graphics& g, const ButtonItem& b, b
     if (down) {
         topC = juce::Colour(0xFF181A20);
         botC = juce::Colour(0xFF101216);
+    }
+    if (latched) {
+        topC = juce::Colour(0xFF561318);
+        botC = juce::Colour(0xFF2B090C);
     }
     if (b.accent == ButtonAccent::StoreCrimson) {
         topC = hovered ? juce::Colour(0xFFD62B34) : juce::Colour(0xFFB51E26);
@@ -1199,8 +1218,9 @@ void NordLead1Panel::drawTactileButton(juce::Graphics& g, const ButtonItem& b, b
     juce::Colour rimCol(0x8CD8DCE4);
     if (b.accent == ButtonAccent::StoreCrimson) rimCol = juce::Colour(0xA4FFA6AA);
     if (hovered) rimCol = juce::Colour(0xECFFFFFF);
+    if (latched) rimCol = pal::accentActive;
     g.setColour(rimCol);
-    g.drawRoundedRectangle(cap, 3.0f, 0.9f);
+    g.drawRoundedRectangle(cap, 3.0f, latched ? 1.35f : 0.9f);
 
     g.setFont(makeFont(tfCondBold_, 10.7f));
     g.setColour(down ? juce::Colour(0xFFFFB2B6) : pal::inkBright);
@@ -1661,7 +1681,7 @@ void NordLead1Panel::paint(juce::Graphics& g) {
     // 4. Recessed ruby 2-digit 7-segment display
     draw7SegDisplay(g, displayRect_);
 
-    // 5. All 25 fluted Clavia knobs
+    // 5. All 26 fluted Clavia knobs
     for (int i = 0; i < int(knobs_.size()); ++i) {
         float v = knobs_[size_t(i)].defaultVal;
         if (auto* p = proc_.apvts().getRawParameterValue(knobs_[size_t(i)].paramId)) v = p->load();
@@ -1671,8 +1691,10 @@ void NordLead1Panel::paint(juce::Graphics& g) {
     // 6. All 27 tactile switches
     for (int i = 0; i < int(buttons_.size()); ++i) {
         const auto& b = buttons_[size_t(i)];
-        const bool down = (b.hwBit >= 0) && ((snap_.buttonMask & (1u << b.hwBit)) != 0 || heldHwBtn_ == b.hwBit);
-        drawTactileButton(g, b, down, i == hoverBtn_);
+        const bool latched = (b.hwBit == OpenAmNl1Processor::BTN_SHIFT && shiftLatched_)
+                          || (b.hwBit == OpenAmNl1Processor::BTN_SPECIAL && morphLatched_);
+        const bool down = latched || ((b.hwBit >= 0) && ((snap_.buttonMask & (1u << b.hwBit)) != 0));
+        drawTactileButton(g, b, down, i == hoverBtn_, latched);
     }
 
     // 7. All live firmware LEDs & waveform/filter glyphs
@@ -1871,13 +1893,38 @@ void NordLead1Panel::mouseDown(const juce::MouseEvent& e) {
 
     for (const auto& b : buttons_) {
         if (!b.bounds.contains(pt)) continue;
-        if (b.momentaryHold) {
-            heldHwBtn_ = b.hwBit;
-            proc_.uiPressButton(b.hwBit, true);
+
+        // Latch SHIFT for single-mouse VSTi SHIFT + <button> and SHIFT + knob workflows
+        if (b.hwBit == OpenAmNl1Processor::BTN_SHIFT) {
+            if (morphLatched_) {
+                morphLatched_ = false;
+                proc_.uiPressButton(OpenAmNl1Processor::BTN_SPECIAL, false);
+            }
+            shiftLatched_ = !shiftLatched_;
+            proc_.uiPressButton(OpenAmNl1Processor::BTN_SHIFT, shiftLatched_);
             refreshSnapshot();
             return;
         }
+
+        // Latch MORPH (when SHIFT is not latched) so users can hold MORPH while turning knobs
+        if (b.hwBit == OpenAmNl1Processor::BTN_SPECIAL && !shiftLatched_) {
+            morphLatched_ = !morphLatched_;
+            proc_.uiPressButton(OpenAmNl1Processor::BTN_SPECIAL, morphLatched_);
+            refreshSnapshot();
+            return;
+        }
+
+        if (morphLatched_) {
+            morphLatched_ = false;
+            proc_.uiPressButton(OpenAmNl1Processor::BTN_SPECIAL, false);
+        }
+
         proc_.uiTapButton(b.hwBit);
+        if (shiftLatched_) {
+            shiftLatched_ = false;
+            // Hold SHIFT 20 ms past the 45 ms target tap so firmware debouncing sees the full combo
+            proc_.uiTapButton(OpenAmNl1Processor::BTN_SHIFT, 65);
+        }
         refreshSnapshot();
         return;
     }
@@ -1951,10 +1998,6 @@ void NordLead1Panel::mouseUp(const juce::MouseEvent&) {
         proc_.uiSetPitchStick(0.0f);
     }
     draggingMod_ = false;
-    if (heldHwBtn_ >= 0) {
-        proc_.uiPressButton(heldHwBtn_, false);
-        heldHwBtn_ = -1;
-    }
     if (activeMouseKey_ >= 0) {
         proc_.uiSetKeybedKey(activeMouseKey_, false, 0);
         activeMouseKey_ = -1;
@@ -2024,9 +2067,13 @@ void NordLead1Panel::releaseAllHeldInputs() {
     }
     draggingMod_ = false;
     draggingKnob_ = -1;
-    if (heldHwBtn_ >= 0) {
-        proc_.uiPressButton(heldHwBtn_, false);
-        heldHwBtn_ = -1;
+    if (shiftLatched_) {
+        shiftLatched_ = false;
+        proc_.uiPressButton(OpenAmNl1Processor::BTN_SHIFT, false);
+    }
+    if (morphLatched_) {
+        morphLatched_ = false;
+        proc_.uiPressButton(OpenAmNl1Processor::BTN_SPECIAL, false);
     }
     if (activeMouseKey_ >= 0) {
         proc_.uiSetKeybedKey(activeMouseKey_, false, 0);

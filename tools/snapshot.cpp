@@ -152,6 +152,79 @@ int runUiInteractionChecks() {
     const int expectedW = int(std::lround(nl1ui::NordLead1Panel::kLogicalW * 0.75f));
     check(std::abs(ed->getWidth() - expectedW) <= 2, "scale75 resizes editor width cleanly");
 
+    // 7. Single-mouse SHIFT & MORPH latching, SHIFT + button combos, and focusLost release
+    const auto shiftBtn = panel.hwButtonBounds(OpenAmNl1Processor::BTN_SHIFT);
+    const auto storeBtn = panel.hwButtonBounds(OpenAmNl1Processor::BTN_STORE);
+    const auto morphBtn = panel.hwButtonBounds(OpenAmNl1Processor::BTN_SPECIAL);
+    check(!shiftBtn.isEmpty() && !storeBtn.isEmpty() && !morphBtn.isEmpty(), "SHIFT/STORE/MORPH bounds exist");
+
+    const uint32_t shiftBit = 1u << OpenAmNl1Processor::BTN_SHIFT;
+    const uint32_t storeBit = 1u << OpenAmNl1Processor::BTN_STORE;
+    const uint32_t morphBit = 1u << OpenAmNl1Processor::BTN_SPECIAL;
+
+    auto clickBtn = [&](const juce::Rectangle<float>& r) {
+        panel.mouseDown(makeSyntheticMouse(&panel, r.getCentre()));
+        panel.mouseUp(makeSyntheticMouse(&panel, r.getCentre()));
+    };
+    juce::AudioBuffer<float> audioBuf(2, 512);
+    auto pumpAudioBlocks = [&](int blocks) {
+        for (int b = 0; b < blocks; ++b) {
+            audioBuf.clear();
+            juce::MidiBuffer m;
+            proc.processBlock(audioBuf, m);
+        }
+    };
+
+    // 7a. SHIFT latches on click and unlatches on second click
+    clickBtn(shiftBtn);
+    check((proc.getUiSnapshot().buttonMask & shiftBit) != 0, "SHIFT stays held after mouseUp");
+    clickBtn(shiftBtn);
+    check((proc.getUiSnapshot().buttonMask & shiftBit) == 0, "SHIFT unlatches on second click");
+
+    // 7b. Single-mouse SHIFT + STORE holds both simultaneously, then releases STORE (45ms) before SHIFT (65ms)
+    clickBtn(shiftBtn);
+    clickBtn(storeBtn);
+    check((proc.getUiSnapshot().buttonMask & (shiftBit | storeBit)) == (shiftBit | storeBit),
+          "SHIFT + STORE asserts both hardware bits simultaneously");
+    pumpAudioBlocks(5); // 5 * 512 / 48000 = 53.3 ms (> 45 ms target tap, < 65 ms SHIFT hold)
+    const uint32_t midMask = proc.getUiSnapshot().buttonMask;
+    check((midMask & storeBit) == 0 && (midMask & shiftBit) != 0,
+          "SHIFT stays held past STORE release for clean firmware debouncing");
+    pumpAudioBlocks(3); // total 85.3 ms (> 65 ms SHIFT deferred release)
+    check((proc.getUiSnapshot().buttonMask & (shiftBit | storeBit)) == 0,
+          "SHIFT releases cleanly after combo window");
+
+    // 7c. Re-latching SHIFT during an in-flight deferred release cancels the stale release timer
+    clickBtn(shiftBtn);
+    clickBtn(storeBtn);
+    clickBtn(shiftBtn);
+    pumpAudioBlocks(8); // 85.3 ms
+    check((proc.getUiSnapshot().buttonMask & shiftBit) != 0,
+          "Re-latching SHIFT cancels pending deferred release");
+    panel.focusLost(juce::Component::focusChangedDirectly);
+    check((proc.getUiSnapshot().buttonMask & shiftBit) == 0,
+          "focusLost releases latched SHIFT");
+
+    // 7d. MORPH latches for single-mouse knob programming, yields to SHIFT, and supports SHIFT + MORPH clear combo
+    clickBtn(morphBtn);
+    check((proc.getUiSnapshot().buttonMask & morphBit) != 0, "MORPH stays held after mouseUp");
+    clickBtn(shiftBtn);
+    check((proc.getUiSnapshot().buttonMask & morphBit) == 0
+          && (proc.getUiSnapshot().buttonMask & shiftBit) != 0,
+          "Latching SHIFT automatically releases latched MORPH");
+    clickBtn(morphBtn);
+    check((proc.getUiSnapshot().buttonMask & (shiftBit | morphBit)) == (shiftBit | morphBit),
+          "SHIFT + MORPH asserts both hardware bits for Clear Morph / Special combo");
+    pumpAudioBlocks(8);
+    check((proc.getUiSnapshot().buttonMask & (shiftBit | morphBit)) == 0,
+          "SHIFT + MORPH releases cleanly after combo window");
+
+    // 7e. focusLost releases latched MORPH
+    clickBtn(morphBtn);
+    check((proc.getUiSnapshot().buttonMask & morphBit) != 0, "MORPH re-latches cleanly");
+    panel.focusLost(juce::Component::focusChangedDirectly);
+    check((proc.getUiSnapshot().buttonMask & morphBit) == 0, "focusLost releases latched MORPH");
+
     std::printf("OpenAMNL1Shot --verify-ui: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;
 }
