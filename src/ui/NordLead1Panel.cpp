@@ -1176,15 +1176,20 @@ void NordLead1Panel::drawTactileButton(juce::Graphics& g, const ButtonItem& b, b
     const auto r = b.bounds;
 
     // Authentic Nord Lead 1 crisp white border outline accent around SHIFT
-    if (b.accent == ButtonAccent::ShiftWhiteFrame) {
-        juce::Colour frameCol(0xE8FFFFFF);
-        if (latched) frameCol = pal::accentActive;
-        g.setColour(frameCol);
-        g.drawRoundedRectangle(r.expanded(1.8f), 4.0f, latched ? 1.85f : 1.45f);
+    if (b.accent == ButtonAccent::ShiftWhiteFrame && !latched) {
+        g.setColour(juce::Colour(0xE8FFFFFF));
+        g.drawRoundedRectangle(r.expanded(1.8f), 4.0f, 1.45f);
     }
 
     g.setColour(juce::Colour(0xBC0A0C10));
     g.fillRoundedRectangle(r.expanded(1.2f), 3.6f);
+
+    if (latched) {
+        g.setColour(pal::ledAmber.withAlpha(0.38f));
+        g.drawRoundedRectangle(r.expanded(2.1f), 4.4f, 3.2f);
+        g.setColour(pal::ledAmber);
+        g.drawRoundedRectangle(r.expanded(1.9f), 4.2f, 1.65f);
+    }
 
     const auto cap = down ? r.translated(0.0f, 1.0f) : r;
     juce::Colour topC(0xFF2B2F37);
@@ -1195,8 +1200,8 @@ void NordLead1Panel::drawTactileButton(juce::Graphics& g, const ButtonItem& b, b
         botC = juce::Colour(0xFF101216);
     }
     if (latched) {
-        topC = juce::Colour(0xFF561318);
-        botC = juce::Colour(0xFF2B090C);
+        topC = hovered ? juce::Colour(0xFF664716) : juce::Colour(0xFF543A10);
+        botC = juce::Colour(0xFF281A06);
     }
     if (b.accent == ButtonAccent::StoreCrimson) {
         topC = hovered ? juce::Colour(0xFFD62B34) : juce::Colour(0xFFB51E26);
@@ -1218,13 +1223,28 @@ void NordLead1Panel::drawTactileButton(juce::Graphics& g, const ButtonItem& b, b
     juce::Colour rimCol(0x8CD8DCE4);
     if (b.accent == ButtonAccent::StoreCrimson) rimCol = juce::Colour(0xA4FFA6AA);
     if (hovered) rimCol = juce::Colour(0xECFFFFFF);
-    if (latched) rimCol = pal::accentActive;
+    if (latched) rimCol = pal::ledAmber;
     g.setColour(rimCol);
-    g.drawRoundedRectangle(cap, 3.0f, latched ? 1.35f : 0.9f);
+    g.drawRoundedRectangle(cap, 3.0f, latched ? 1.45f : 0.9f);
+
+    if (latched) {
+        const float px = cap.getX() + 7.0f;
+        const float py = cap.getCentreY();
+        g.setColour(pal::ledAmber.withAlpha(0.45f));
+        g.fillEllipse(px - 4.2f, py - 4.2f, 8.4f, 8.4f);
+        g.setColour(pal::ledAmber);
+        g.fillEllipse(px - 2.1f, py - 2.1f, 4.2f, 4.2f);
+        g.setColour(juce::Colour(0xFFFFF4D6));
+        g.fillEllipse(px - 0.9f, py - 0.9f, 1.8f, 1.8f);
+    }
 
     g.setFont(makeFont(tfCondBold_, 10.7f));
-    g.setColour(down ? juce::Colour(0xFFFFB2B6) : pal::inkBright);
-    g.drawText(b.label, cap.toNearestInt(), juce::Justification::centred);
+    juce::Colour textCol = pal::inkBright;
+    if (down) textCol = juce::Colour(0xFFFFB2B6);
+    if (latched) textCol = juce::Colour(0xFFFFF4D6);
+    g.setColour(textCol);
+    const auto textRect = latched ? cap.withTrimmedLeft(7.0f) : cap;
+    g.drawText(b.label, textRect.toNearestInt(), juce::Justification::centred);
 }
 
 void NordLead1Panel::drawControllerBay(juce::Graphics& g) const {
@@ -1834,7 +1854,7 @@ void NordLead1Panel::showKnobContextMenu(int knobIndex) {
     const int adc = k.adcCh;
     const float defVal = k.defaultVal;
     juce::Component::SafePointer<NordLead1Panel> safeThis(this);
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withMousePosition(),
         [safeThis, adc, defVal](int choice) {
             if (safeThis == nullptr || choice <= 0) return;
             if (choice == 1) safeThis->proc_.uiSetKnobAdc(adc, defVal);
@@ -1848,6 +1868,26 @@ void NordLead1Panel::showKnobContextMenu(int knobIndex) {
 void NordLead1Panel::mouseDown(const juce::MouseEvent& e) {
     grabKeyboardFocus();
     const auto pt = e.position;
+    const bool rightClick = e.mods.isRightButtonDown() || e.mods.isPopupMenu();
+
+    for (int i = 0; i < int(knobs_.size()); ++i) {
+        if (!knobs_[size_t(i)].bounds.expanded(5.0f).contains(pt)) continue;
+        if (rightClick) {
+            showKnobContextMenu(i);
+            return;
+        }
+        if (!e.mods.isLeftButtonDown()) return;
+        draggingKnob_ = i;
+        dragStartY_ = pt.y;
+        dragStartVal_ = knobs_[size_t(i)].defaultVal;
+        if (auto* p = proc_.apvts().getRawParameterValue(knobs_[size_t(i)].paramId)) {
+            dragStartVal_ = p->load();
+        }
+        repaint();
+        return;
+    }
+
+    if (rightClick || !e.mods.isLeftButtonDown()) return;
 
     for (const auto& ub : utilBtns_) {
         if (!ub.bounds.contains(pt)) continue;
@@ -1875,22 +1915,6 @@ void NordLead1Panel::mouseDown(const juce::MouseEvent& e) {
         return;
     }
 
-    for (int i = 0; i < int(knobs_.size()); ++i) {
-        if (!knobs_[size_t(i)].bounds.expanded(5.0f).contains(pt)) continue;
-        if (e.mods.isRightButtonDown()) {
-            showKnobContextMenu(i);
-            return;
-        }
-        draggingKnob_ = i;
-        dragStartY_ = pt.y;
-        dragStartVal_ = knobs_[size_t(i)].defaultVal;
-        if (auto* p = proc_.apvts().getRawParameterValue(knobs_[size_t(i)].paramId)) {
-            dragStartVal_ = p->load();
-        }
-        repaint();
-        return;
-    }
-
     for (const auto& b : buttons_) {
         if (!b.bounds.contains(pt)) continue;
 
@@ -1908,6 +1932,9 @@ void NordLead1Panel::mouseDown(const juce::MouseEvent& e) {
 
         // Latch MORPH (when SHIFT is not latched) so users can hold MORPH while turning knobs
         if (b.hwBit == OpenAmNl1Processor::BTN_SPECIAL && !shiftLatched_) {
+            if ((proc_.getUiSnapshot().buttonMask & (1u << OpenAmNl1Processor::BTN_SHIFT)) != 0) {
+                proc_.uiPressButton(OpenAmNl1Processor::BTN_SHIFT, false);
+            }
             morphLatched_ = !morphLatched_;
             proc_.uiPressButton(OpenAmNl1Processor::BTN_SPECIAL, morphLatched_);
             refreshSnapshot();
@@ -1917,6 +1944,10 @@ void NordLead1Panel::mouseDown(const juce::MouseEvent& e) {
         if (morphLatched_) {
             morphLatched_ = false;
             proc_.uiPressButton(OpenAmNl1Processor::BTN_SPECIAL, false);
+        }
+
+        if (!shiftLatched_ && (proc_.getUiSnapshot().buttonMask & (1u << OpenAmNl1Processor::BTN_SHIFT)) != 0) {
+            proc_.uiPressButton(OpenAmNl1Processor::BTN_SHIFT, false);
         }
 
         proc_.uiTapButton(b.hwBit);

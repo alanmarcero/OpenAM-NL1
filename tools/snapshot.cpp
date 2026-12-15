@@ -73,6 +73,69 @@ juce::MouseEvent makeSyntheticMouse(juce::Component* comp, juce::Point<float> po
                             juce::Time::getCurrentTime(), 1, false);
 }
 
+std::vector<uint8_t> buildShiftComboProbeRom() {
+    std::vector<uint8_t> rom(nl1::NordLead1Board::kRomSize, 0xFF);
+    auto w16 = [&](uint32_t addr, uint16_t v) {
+        rom[addr] = uint8_t(v >> 8);
+        rom[addr + 1] = uint8_t(v & 0xFFu);
+    };
+    auto w32 = [&](uint32_t addr, uint32_t v) {
+        w16(addr, uint16_t(v >> 16));
+        w16(addr + 2, uint16_t(v & 0xFFFFu));
+    };
+
+    w32(0x0000, 0x00140000u); // SSP in 256 KB SRAM
+    w32(0x0004, 0x00000100u); // PC in bootloader region
+
+    uint32_t p = 0x0100;
+    auto emit = [&](uint16_t w) { w16(p, w); p += 2; };
+
+    // A0 = 0x00202000 (front-panel latches & button matrix), display '8 ' so fastBoot() finishes quickly
+    emit(0x207C); emit(0x0020); emit(0x2000); // MOVEA.L #$00202000, A0
+    emit(0x117C); emit(0x0001); emit(0x0008); // MOVE.B #$01, 8(A0)  (~0x01 = 0xFE = '8')
+    emit(0x117C); emit(0x007F); emit(0x000C); // MOVE.B #$7F, 12(A0) (left 7-seg digit)
+    emit(0x7E00);                             // MOVEQ #0, D7 (observed transition bits -> ledCols_[0])
+
+    const uint32_t loopAddr = p;
+    emit(0x1028); emit(0x0002);               // MOVE.B 2(A0), D0 (active-low ~(buttonMask >> 16))
+    emit(0x4600);                             // NOT.B D0
+    emit(0x0200); emit(0x0001);               // ANDI.B #$01, D0  (bit 0 = BTN_SHIFT)
+    emit(0x1228); emit(0x0004);               // MOVE.B 4(A0), D1 (active-low ~(buttonMask >> 8))
+    emit(0x4601);                             // NOT.B D1
+    emit(0x0201); emit(0x0004);               // ANDI.B #$04, D1  (bit 2 = BTN_STORE)
+    emit(0x8001);                             // OR.B D1, D0      (5=both, 1=shift, 4=store, 0=none)
+
+    // Bit 0 (logical LED 0): saw SHIFT + STORE simultaneously
+    emit(0x0C00); emit(0x0005);               // CMPI.B #5, D0
+    emit(0x6604);                             // BNE.S +4
+    emit(0x0007); emit(0x0001);               // ORI.B #$01, D7
+
+    // Bit 3 (logical LED 25): ERROR if STORE seen without SHIFT
+    emit(0x0C00); emit(0x0004);               // CMPI.B #4, D0
+    emit(0x6604);                             // BNE.S +4
+    emit(0x0007); emit(0x0008);               // ORI.B #$08, D7
+
+    // Bit 1 (logical LED 46): after seeing both, saw STORE release while SHIFT stayed held
+    emit(0x0C00); emit(0x0001);               // CMPI.B #1, D0
+    emit(0x660A);                             // BNE.S +10
+    emit(0x0807); emit(0x0000);               // BTST #0, D7
+    emit(0x6704);                             // BEQ.S +4
+    emit(0x0007); emit(0x0002);               // ORI.B #$02, D7
+
+    // Bit 2 (logical LED 36): after ordered release, saw both released
+    emit(0x4A00);                             // TST.B D0
+    emit(0x660A);                             // BNE.S +10
+    emit(0x0807); emit(0x0001);               // BTST #1, D7
+    emit(0x6704);                             // BEQ.S +4
+    emit(0x0007); emit(0x0004);               // ORI.B #$04, D7
+
+    emit(0x1147); emit(0x0008);               // MOVE.B D7, 8(A0)
+    emit(0x117C); emit(0x003E); emit(0x000C); // MOVE.B #$3E, 12(A0) -> ledCols_[0]
+    emit(0x6000);                             // BRA.W loopAddr
+    emit(uint16_t(int16_t(int32_t(loopAddr) - int32_t(p))));
+    return rom;
+}
+
 int runUiInteractionChecks() {
     OpenAmNl1Processor proc;
     proc.setPlayConfigDetails(0, 2, 48000.0, 512);
@@ -225,6 +288,101 @@ int runUiInteractionChecks() {
     panel.focusLost(juce::Component::focusChangedDirectly);
     check((proc.getUiSnapshot().buttonMask & morphBit) == 0, "focusLost releases latched MORPH");
 
+    // 7f. Deferred SHIFT release never leaks onto a subsequent MORPH latch or plain button click
+    const auto slotBBtn = panel.hwButtonBounds(OpenAmNl1Processor::BTN_SLOT_B);
+    const uint32_t slotBBit = 1u << OpenAmNl1Processor::BTN_SLOT_B;
+    clickBtn(shiftBtn);
+    clickBtn(storeBtn);
+    pumpAudioBlocks(5); // 53.3 ms: STORE released, SHIFT still in 20 ms deferred tail
+    clickBtn(morphBtn);
+    check((proc.getUiSnapshot().buttonMask & morphBit) != 0
+          && (proc.getUiSnapshot().buttonMask & shiftBit) == 0,
+          "Clicking MORPH during deferred SHIFT tail cancels SHIFT instead of firing SHIFT + MORPH");
+    panel.focusLost(juce::Component::focusChangedDirectly);
+
+    clickBtn(shiftBtn);
+    clickBtn(storeBtn);
+    // Audio paused (0 blocks): immediate plain SLOT B click must not inherit stale SHIFT
+    clickBtn(slotBBtn);
+    check((proc.getUiSnapshot().buttonMask & slotBBit) != 0
+          && (proc.getUiSnapshot().buttonMask & shiftBit) == 0,
+          "Clicking SLOT B while deferred SHIFT is pending cancels stale SHIFT");
+    pumpAudioBlocks(8);
+
+    // 7g. Right-clicks on non-knob controls never mutate hardware or utility state
+    auto rightClickAt = [&](juce::Point<float> pos) {
+        panel.mouseDown(makeSyntheticMouse(&panel, pos, juce::ModifierKeys::rightButtonModifier));
+        panel.mouseUp(makeSyntheticMouse(&panel, pos, juce::ModifierKeys::rightButtonModifier));
+    };
+    const bool modeBeforeRightClick = proc.getUiSnapshot().expansion12Voice;
+    rightClickAt(modeBtn.getCentre());
+    check(proc.getUiSnapshot().expansion12Voice == modeBeforeRightClick, "Right-click on mode_12v is ignored");
+    rightClickAt(shiftBtn.getCentre());
+    check((proc.getUiSnapshot().buttonMask & shiftBit) == 0, "Right-click on SHIFT does not latch SHIFT");
+    rightClickAt(storeBtn.getCentre());
+    check((proc.getUiSnapshot().buttonMask & storeBit) == 0, "Right-click on STORE does not trigger STORE");
+    rightClickAt(panel.keyCenterRect(12).getCentre());
+    check(proc.getUiSnapshot().activeNotesLo == 0 && proc.getUiSnapshot().activeNotesHi == 0,
+          "Right-click on keybed does not trigger notes");
+
+    // 7h. setStateInformation without ROM clears latched SHIFT and refreshes snapshot
+    juce::MemoryBlock savedState;
+    proc.getStateInformation(savedState);
+    clickBtn(shiftBtn);
+    check((proc.getUiSnapshot().buttonMask & shiftBit) != 0, "SHIFT latched prior to state restore");
+    proc.setStateInformation(savedState.getData(), int(savedState.getSize()));
+    panel.refreshSnapshot();
+    check((proc.getUiSnapshot().buttonMask & shiftBit) == 0, "setStateInformation without ROM clears latched SHIFT");
+
+    // 7i. Real MC68331 CPU button-matrix polling verifies sample-accurate SHIFT + STORE ordering
+    //     across 44.1k/2048, 48k/4096, 48k/512, and 11.025k/512 buffers
+    const auto probeRom = buildShiftComboProbeRom();
+    struct BufferCase { double sr; int blockSize; const char* label; };
+    static constexpr BufferCase kCases[] = {
+        { 44100.0, 2048, "44.1kHz/2048" },
+        { 48000.0, 4096, "48kHz/4096" },
+        { 48000.0,  512, "48kHz/512" },
+        { 11025.0,  512, "11.025kHz/512" },
+    };
+    for (const auto& c : kCases) {
+        OpenAmNl1Processor hwProc;
+        hwProc.setPlayConfigDetails(0, 2, c.sr, c.blockSize);
+        hwProc.prepareToPlay(c.sr, c.blockSize);
+        const bool loaded = hwProc.loadRomMemory(probeRom.data(), probeRom.size(), "ProbeROM");
+        check(loaded, c.label);
+        if (!loaded) continue;
+
+        std::unique_ptr<OpenAmNl1Editor> hwEd(static_cast<OpenAmNl1Editor*>(hwProc.createEditor()));
+        auto& hwPanel = hwEd->panel();
+        const auto sBtn = hwPanel.hwButtonBounds(OpenAmNl1Processor::BTN_SHIFT);
+        const auto stBtn = hwPanel.hwButtonBounds(OpenAmNl1Processor::BTN_STORE);
+
+        hwPanel.mouseDown(makeSyntheticMouse(&hwPanel, sBtn.getCentre()));
+        hwPanel.mouseUp(makeSyntheticMouse(&hwPanel, sBtn.getCentre()));
+        hwPanel.mouseDown(makeSyntheticMouse(&hwPanel, stBtn.getCentre()));
+        hwPanel.mouseUp(makeSyntheticMouse(&hwPanel, stBtn.getCentre()));
+
+        const int totalSamples = int(std::ceil(c.sr * 0.12)); // 120 ms covers 45 ms + 65 ms + idle tail
+        const int blocks = (totalSamples + c.blockSize - 1) / c.blockSize;
+        juce::AudioBuffer<float> buf(2, c.blockSize);
+        for (int b = 0; b < blocks; ++b) {
+            buf.clear();
+            juce::MidiBuffer m;
+            hwProc.processBlock(buf, m);
+        }
+
+        const auto snap = hwProc.getUiSnapshot();
+        const bool sawBoth        = (snap.ledMask & (1ULL << 0)) != 0;  // ledCols_[0] bit 0
+        const bool sawShiftTail   = (snap.ledMask & (1ULL << 46)) != 0; // ledCols_[0] bit 1
+        const bool sawFullRelease = (snap.ledMask & (1ULL << 36)) != 0; // ledCols_[0] bit 2
+        const bool sawBadOrder    = (snap.ledMask & (1ULL << 25)) != 0; // ledCols_[0] bit 3
+        if (!sawBoth || !sawShiftTail || !sawFullRelease || sawBadOrder || snap.buttonMask != 0) {
+            std::fprintf(stderr, "UI_CHECK FAIL: MC68331 %s combo probe (both=%d tail=%d rel=%d bad=%d mask=0x%X)\n",
+                         c.label, sawBoth, sawShiftTail, sawFullRelease, sawBadOrder, snap.buttonMask);
+            failures++;
+        }
+    }
+
     std::printf("OpenAMNL1Shot --verify-ui: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;
 }
@@ -238,6 +396,8 @@ int main(int argc, char** argv) {
     bool mode4v = false;
     bool blackKeyChord = false;
     bool verifyUi = false;
+    bool latchShift = false;
+    bool latchMorph = false;
     float scale = 1.0f;
     float pitchOverride = 0.0f;
     float modOverride = 0.28f;
@@ -257,6 +417,14 @@ int main(int argc, char** argv) {
         }
         if (std::strcmp(argv[i], "--black-keys") == 0) {
             blackKeyChord = true;
+            continue;
+        }
+        if (std::strcmp(argv[i], "--latch-shift") == 0) {
+            latchShift = true;
+            continue;
+        }
+        if (std::strcmp(argv[i], "--latch-morph") == 0) {
+            latchMorph = true;
             continue;
         }
         if (std::strcmp(argv[i], "--scale") == 0 && i + 1 < argc) {
@@ -324,6 +492,16 @@ int main(int argc, char** argv) {
     }
     if (!useDemo && !(forceNoRom && mode4v)) {
         ed->panel().refreshSnapshot();
+    }
+    if (latchShift) {
+        const auto r = ed->panel().hwButtonBounds(OpenAmNl1Processor::BTN_SHIFT);
+        ed->panel().mouseDown(makeSyntheticMouse(&ed->panel(), r.getCentre()));
+        ed->panel().mouseUp(makeSyntheticMouse(&ed->panel(), r.getCentre()));
+    }
+    if (latchMorph) {
+        const auto r = ed->panel().hwButtonBounds(OpenAmNl1Processor::BTN_SPECIAL);
+        ed->panel().mouseDown(makeSyntheticMouse(&ed->panel(), r.getCentre()));
+        ed->panel().mouseUp(makeSyntheticMouse(&ed->panel(), r.getCentre()));
     }
 
     juce::Image img(juce::Image::ARGB, ed->getWidth(), ed->getHeight(), true);

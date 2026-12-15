@@ -34,7 +34,7 @@ You can also click **LOAD ROM** in the top bar or drag and drop a `.bin`, `.rom`
 | Memory and timers | 512 KB EPROM, 256 KB Fast SRAM, SIM PIT @ 4096 Hz | EPROM at `0x000000..0x07FFFF` (bootloader, OS, factory patches, pitch/filter/morph tables); SRAM at `0x100000..0x13FFFF`; PIT at Level 1 Vector 12 (`PICR = 0x010C`, `PITR = 0x0002`). |
 | MIDI and GPT I/O | QSM/SCI MIDI UART @ 31,250 bps, GPT Port GP + PWMB | Bidirectional MIDI In/Out and SysEx (`QILR/QIVR = 0x030E`, `SCCR0 = 0x11`); Port GP drives active-low DSP `/RESET`, I2C EEPROM lines, and strain-gauge Pitch Stick auto-zero feedback (`PWMB` targeting ADC `0x84`). |
 | Non-volatile memory | 24C16 2 KB I2C EEPROM (`emu/I2cEeprom24C16.h`) | Bit-banged I2C on GPT Port GP. Blank EEPROMs are formatted automatically by Clavia's firmware on cold boot (`0xCB`/`0xCA` at `0x7FD..0x7FE`) and persisted in DAW plugin state. |
-| Front panel and keybed | 29-ch ADC, 32-bit button matrix, LED/7-seg latches, 49-key scanner (`emu/NordLead1Board.h/.cpp`) | Pipelined 8-bit ADC (`0x20200A`/`0x202800`) scanning 25 pots, Pitch Stick, Mod Wheel, and Control Pedal; 29 tactile buttons (`0x202000..0x202006`); 48 LEDs and 2-digit 7-seg driven directly from MCU latch writes (`0x202008`/`0x20200C`); 49-key dual-contact velocity keybed scanned at 4096 Hz. |
+| Front panel and keybed | 29-ch ADC, 32-bit button matrix, LED/7-seg latches, 49-key scanner (`emu/NordLead1Board.h/.cpp`) | Pipelined 8-bit ADC (`0x20200A`/`0x202800`) scanning 26 pots, Pitch Stick, Mod Wheel, and Control Pedal; 29 tactile buttons (`0x202000..0x202006`); 48 LEDs and 2-digit 7-seg driven directly from MCU latch writes (`0x202008`/`0x20200C`); 49-key dual-contact velocity keybed scanned at 4096 Hz. |
 | Synthesis DSP | 1x or 3x Motorola DSP56002 @ 56.623104 MHz (`emu/Dsp56002.h/.cpp`) | 24-bit fixed-point DSPs clocked via PLL (`PCTL = 0x7F001A`, x27 from 2.097152 MHz `ECLK`), outputting 98,304 Hz stereo SSI audio. Full 56-bit `A`/`B` accumulators, fractional `MPY/MAC`, hardware `DIV`, modulo AGU, `DO`/`REP` loops, dual `X:Y` parallel moves, `MOVEM` self-modifying P-RAM, internal 256-word Sine ROM, and HI08 Host Boot Mode 2. |
 | Hardware configurations | 12-Voice Expansion or 4-Voice Stock | 12-voice mode chains 3x DSP56002 over SSI (`DSP2 [FINAL, 500w] -> DSP1 [CHAIN, 490w] -> DSP0 [CHAIN, 490w] -> DAC`); 4-voice stock mode runs 1x DSP56002 (`DSP0 [FINAL, 500w] -> DAC`), switchable live from the top bar. |
 | Host audio output | 4-point cubic Hermite resampler + 5 Hz DC blocker | Converts Clavia's native 98,304 Hz 24-bit stream (removing the `0x000555` DAC anti-mute DC offset) to any DAW sample rate. |
@@ -43,7 +43,7 @@ You can also click **LOAD ROM** in the top bar or drag and drop a `.bin`, `.rom`
 
 - Powder-coated Clavia crimson bent-steel chassis with matte-black sculpted end cheeks, folded top rim with rear jack silkscreen, obsidian-header crimson synthesis modules with crisp white Clavia framing and recessed charcoal LED/waveform windows, 8-flute Clavia knobs with calibrated radial scales, hover/drag value HUD, and right-click reset menus, recessed 2-digit ruby 7-segment display, horizontal sculpted beechwood Pitch Stick, speckled Swedish granite Stone Mod Wheel, and playable 49-key velocity keybed (mouse, DAW MIDI, or QWERTY `Z-M` / `Q-U`).
 - Integrated obsidian top utility bar with live ruby-phosphor oscilloscope, 26-segment stereo peak meters, 1-click **12V Expansion / 4V Stock** switcher, **LOAD ROM**, **LOAD .SYX**, **RESET**, and **75% / 100% / 125%** zoom controls (plus aspect-locked window resizing).
-- All 25 front-panel pots are DAW-automatable via APVTS, and the full 2 KB `24C16` EEPROM saves and restores inside DAW projects. Drop `.bin`, `.rom`, `.zip`, or `.syx` files directly onto the plugin window.
+- All 26 front-panel pots are DAW-automatable via APVTS, and the full 2 KB `24C16` EEPROM saves and restores inside DAW projects. Drop `.bin`, `.rom`, `.zip`, or `.syx` files directly onto the plugin window.
 
 ## Hardware verification
 
@@ -56,7 +56,7 @@ You can also click **LOAD ROM** in the top bar or drag and drop a `.bin`, `.rom`
 | Hardware voice detection (`$3A3E`) | 12 voices (Expansion) / 4 voices (Stock) |
 | 4-Voice Stock @ 48 kHz (1x DSP56002) | 28.6% single-core CPU (`3.50x` realtime), `0.20 s` fast-boot |
 | 12-Voice Expansion @ 48 kHz (3x DSP56002) | 78.7% single-core CPU (`1.27x` realtime), `0.48 s` fast-boot |
-| Panel I/O coverage | All 29 buttons, 48 LEDs, 25 pots, Pitch Stick, Mod Wheel, and 49-key keybed verified |
+| Panel I/O coverage | All 29 buttons, 48 LEDs, 26 pots, Pitch Stick, Mod Wheel, and 49-key keybed verified |
 
 ## Building from source
 

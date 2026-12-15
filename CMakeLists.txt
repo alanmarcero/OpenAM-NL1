@@ -114,6 +114,18 @@ if(NL1_BUILD_PLUGIN)
         PUBLIC
             juce::juce_recommended_config_flags)
 
+    if(APPLE)
+        # Re-sign after JUCE generates bundle resources (e.g. VST3 moduleinfo.json) so codesign --verify passes
+        foreach(_nl1_bundle_target OpenAMNL1_VST3 OpenAMNL1_AU OpenAMNL1_Standalone)
+            if(TARGET ${_nl1_bundle_target})
+                add_custom_command(TARGET ${_nl1_bundle_target} POST_BUILD
+                    COMMAND codesign --force --deep --sign - "$<TARGET_BUNDLE_DIR:${_nl1_bundle_target}>"
+                    COMMENT "Ad-hoc re-signing ${_nl1_bundle_target} bundle"
+                    VERBATIM)
+            endif()
+        endforeach()
+    endif()
+
     option(NL1_SNAPSHOT "Build offscreen PNG UI screenshot renderer" ON)
     if(NL1_SNAPSHOT)
         juce_add_console_app(OpenAMNL1Shot PRODUCT_NAME "OpenAMNL1Shot")

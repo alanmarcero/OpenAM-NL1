@@ -196,6 +196,10 @@ bool OpenAmNl1Processor::loadRomFile(const juce::File& file) {
     return loadRomBytesInternal(bytes.data(), bytes.size(), label, file);
 }
 
+bool OpenAmNl1Processor::loadRomMemory(const uint8_t* data, size_t len, const juce::String& label) {
+    return loadRomBytesInternal(data, len, label, juce::File());
+}
+
 void OpenAmNl1Processor::saveLastRomPath(const juce::File& file) {
     juce::PropertiesFile::Options opts;
     opts.applicationName = "OpenAM-NL1";
@@ -309,32 +313,27 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
         return;
     }
 
-    // Service active momentary UI button taps and deferred modifier releases
-    bool tapsExpired = false;
-    for (auto it = activeTaps_.begin(); it != activeTaps_.end();) {
-        it->samplesLeft -= numSamples;
-        if (it->samplesLeft <= 0) {
-            board_->setButton(it->bit, false);
-            it = activeTaps_.erase(it);
-            tapsExpired = true;
-            continue;
-        }
-        ++it;
-    }
-
     if (!board_->hasRom()) {
-        if (tapsExpired) updateUiSnapshotLocked();
+        if (advanceTapsLocked(numSamples)) updateUiSnapshotLocked();
         buffer.clear();
         return;
     }
 
-    // Deliver incoming host MIDI events at sample-accurate sub-block boundaries
+    // Deliver incoming host MIDI events and button tap releases at sample-accurate sub-block boundaries
     int cursor = 0;
+    auto renderSegment = [&](int targetPos) {
+        while (cursor < targetPos) {
+            const int remaining = targetPos - cursor;
+            const int step = nextTapExpirySampleLocked(remaining);
+            board_->renderAudio(outL + cursor, outR ? (outR + cursor) : nullptr, step);
+            cursor += step;
+            advanceTapsLocked(step);
+        }
+    };
     for (const auto metadata : midiMessages) {
         const int evPos = std::clamp(metadata.samplePosition, cursor, numSamples);
         if (evPos > cursor) {
-            board_->renderAudio(outL + cursor, outR ? (outR + cursor) : nullptr, evPos - cursor);
-            cursor = evPos;
+            renderSegment(evPos);
         }
         const auto msg = metadata.getMessage();
         const uint8_t* raw = msg.getRawData();
@@ -363,7 +362,7 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
         }
     }
     if (cursor < numSamples) {
-        board_->renderAudio(outL + cursor, outR ? (outR + cursor) : nullptr, numSamples - cursor);
+        renderSegment(numSamples);
     }
 
     // Apply clean analog output staging & gentle soft-clip safety limiter + update meters & scope
@@ -489,12 +488,36 @@ void OpenAmNl1Processor::uiPressButton(int bitIndex, bool pressed) {
     updateUiSnapshotLocked();
 }
 
+int OpenAmNl1Processor::nextTapExpirySampleLocked(int maxSamples) const {
+    int step = maxSamples;
+    for (const auto& t : activeTaps_) {
+        step = std::min(step, std::max(1, t.samplesLeft));
+    }
+    return step;
+}
+
+bool OpenAmNl1Processor::advanceTapsLocked(int samples) {
+    if (samples <= 0 || activeTaps_.empty()) return false;
+    bool expired = false;
+    for (auto it = activeTaps_.begin(); it != activeTaps_.end();) {
+        it->samplesLeft -= samples;
+        if (it->samplesLeft <= 0) {
+            if (board_) board_->setButton(it->bit, false);
+            it = activeTaps_.erase(it);
+            expired = true;
+            continue;
+        }
+        ++it;
+    }
+    return expired;
+}
+
 void OpenAmNl1Processor::uiTapButton(int bitIndex, int holdMs) {
     const juce::ScopedLock sl(boardLock_);
     if (!board_) return;
     board_->setButton(bitIndex, true);
     const double holdSec = double(std::clamp(holdMs, 10, 500)) * 0.001;
-    const int holdSamples = std::max(1024, int(currentSampleRate_ * holdSec));
+    const int holdSamples = std::max(1, int(std::lround(currentSampleRate_ * holdSec)));
     for (auto& t : activeTaps_) {
         if (t.bit == bitIndex) {
             t.samplesLeft = holdSamples;
@@ -647,6 +670,8 @@ void OpenAmNl1Processor::setStateInformation(const void* data, int sizeInBytes) 
     {
         const juce::ScopedLock sl(boardLock_);
         if (board_) {
+            activeTaps_.clear();
+            board_->setButtonMask(0);
             if (eeB64.isNotEmpty()) {
                 juce::MemoryOutputStream mos;
                 if (juce::Base64::convertFromBase64(mos, eeB64) && mos.getDataSize() == nl1::I2cEeprom24C16::kSize) {
@@ -658,19 +683,20 @@ void OpenAmNl1Processor::setStateInformation(const void* data, int sizeInBytes) 
     }
 
     if (savedRom.isNotEmpty() && (!board_ || !board_->hasRom())) {
-        loadRomFile(juce::File(savedRom));
-    } else {
-        const juce::ScopedLock sl(boardLock_);
-        if (board_ && board_->hasRom()) {
-            activeTaps_.clear();
-            board_->setButtonMask(0);
-            pushAllParametersToBoardLocked();
-            board_->reset();
-            board_->fastBoot();
-            board_->sendMidiProgramChange(0, uint8_t(std::clamp(prog, 0, 98)));
-            updateUiSnapshotLocked();
-        }
+        if (loadRomFile(juce::File(savedRom))) return;
     }
+
+    const juce::ScopedLock sl(boardLock_);
+    if (!board_) return;
+    if (board_->hasRom()) {
+        activeTaps_.clear();
+        board_->setButtonMask(0);
+        pushAllParametersToBoardLocked();
+        board_->reset();
+        board_->fastBoot();
+        board_->sendMidiProgramChange(0, uint8_t(std::clamp(prog, 0, 98)));
+    }
+    updateUiSnapshotLocked();
 }
 
 juce::AudioProcessorEditor* OpenAmNl1Processor::createEditor() {
