@@ -119,7 +119,10 @@ OpenAmNl1Processor::OpenAmNl1Processor()
     apvts_.addParameterListener("output_trim", this);
     apvts_.addParameterListener("expansion_12v", this);
 
-    autoDiscoverAndLoadRom();
+    if (!autoDiscoverAndLoadRom()) {
+        const juce::ScopedLock sl(boardLock_);
+        updateUiSnapshotLocked();
+    }
 }
 
 OpenAmNl1Processor::~OpenAmNl1Processor() {
@@ -469,6 +472,7 @@ void OpenAmNl1Processor::uiPressButton(int bitIndex, bool pressed) {
     const juce::ScopedLock sl(boardLock_);
     if (!board_ || !board_->hasRom()) return;
     board_->setButton(bitIndex, pressed);
+    updateUiSnapshotLocked();
 }
 
 void OpenAmNl1Processor::uiTapButton(int bitIndex) {
@@ -479,10 +483,12 @@ void OpenAmNl1Processor::uiTapButton(int bitIndex) {
     for (auto& t : activeTaps_) {
         if (t.bit == bitIndex) {
             t.samplesLeft = holdSamples;
+            updateUiSnapshotLocked();
             return;
         }
     }
     activeTaps_.push_back({ bitIndex, holdSamples });
+    updateUiSnapshotLocked();
 }
 
 void OpenAmNl1Processor::uiSetKnobAdc(int adcChannel, float norm01) {
@@ -502,6 +508,7 @@ void OpenAmNl1Processor::uiSetPitchStick(float normMinus1ToPlus1) {
     const juce::ScopedLock sl(boardLock_);
     pitchStickUi_ = c;
     if (board_) board_->setPitchStick(c);
+    updateUiSnapshotLocked();
 }
 
 void OpenAmNl1Processor::uiSetModWheel(float norm01) {
@@ -509,13 +516,16 @@ void OpenAmNl1Processor::uiSetModWheel(float norm01) {
     const juce::ScopedLock sl(boardLock_);
     modWheelUi_ = c;
     if (board_) board_->setModWheel(c);
+    updateUiSnapshotLocked();
 }
 
 void OpenAmNl1Processor::uiSetKeybedKey(int key0to48, bool down, uint8_t velocity) {
+    if (key0to48 < 0 || key0to48 >= 49) return;
     const juce::ScopedLock sl(boardLock_);
-    if (!board_ || !board_->hasRom()) return;
-    board_->setKeybedKey(key0to48, down, velocity);
-    int midiNote = 36 + key0to48; // C2 = MIDI 36 .. C6 = MIDI 84
+    if (board_ && board_->hasRom()) {
+        board_->setKeybedKey(key0to48, down, velocity);
+    }
+    const int midiNote = 36 + key0to48; // C2 = MIDI 36 .. C6 = MIDI 84
     if (down) {
         if (midiNote < 64) activeNotesLo_ |= (1ULL << midiNote);
         else if (midiNote < 128) activeNotesHi_ |= (1ULL << (midiNote - 64));
@@ -523,6 +533,7 @@ void OpenAmNl1Processor::uiSetKeybedKey(int key0to48, bool down, uint8_t velocit
         if (midiNote < 64) activeNotesLo_ &= ~(1ULL << midiNote);
         else if (midiNote < 128) activeNotesHi_ &= ~(1ULL << (midiNote - 64));
     }
+    updateUiSnapshotLocked();
 }
 
 void OpenAmNl1Processor::uiSendMidiNote(int midiNote, bool down, uint8_t velocity) {
@@ -537,6 +548,7 @@ void OpenAmNl1Processor::uiSendMidiNote(int midiNote, bool down, uint8_t velocit
         if (midiNote >= 0 && midiNote < 64) activeNotesLo_ &= ~(1ULL << midiNote);
         else if (midiNote >= 64 && midiNote < 128) activeNotesHi_ &= ~(1ULL << (midiNote - 64));
     }
+    updateUiSnapshotLocked();
 }
 
 void OpenAmNl1Processor::uiSetExpansion12Voice(bool enable12v) {
@@ -548,8 +560,8 @@ void OpenAmNl1Processor::uiSetExpansion12Voice(bool enable12v) {
         pushAllParametersToBoardLocked();
         board_->fastBoot();
         activeTaps_.clear();
-        updateUiSnapshotLocked();
     }
+    updateUiSnapshotLocked();
 }
 
 void OpenAmNl1Processor::uiHardReset(bool authenticColdBoot) {

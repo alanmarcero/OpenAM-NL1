@@ -26,10 +26,17 @@ public:
     void mouseDoubleClick(const juce::MouseEvent& e) override;
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
     bool keyStateChanged(bool isKeyDown) override;
+    void focusLost(FocusChangeType cause) override;
 
     void refreshSnapshot();
     void setDisplayedScale(float scale);
     void setPreviewSnapshot(const OpenAmNl1Processor::UiSnapshot& previewSnap);
+
+    // Public geometry & interaction helpers for deterministic verification
+    juce::Rectangle<float> pitchTroughRect() const;
+    juce::Rectangle<float> modWheelSlotRect() const;
+    juce::Rectangle<float> utilButtonBounds(const juce::String& id) const;
+    juce::Rectangle<float> keyCenterRect(int key0to48) const;
 
     std::function<void(float)> onScaleRequest;
 
@@ -44,6 +51,12 @@ private:
         FilterLP,
         FilterBP,
         FilterHP
+    };
+
+    enum class ButtonAccent {
+        Standard,
+        ShiftWhiteFrame,
+        StoreCrimson
     };
 
     struct KnobItem {
@@ -63,7 +76,7 @@ private:
         juce::String shiftLabel;
         juce::Rectangle<float> bounds;
         bool momentaryHold = false;
-        bool accentRed = false;
+        ButtonAccent accent = ButtonAccent::Standard;
     };
 
     struct LedItem {
@@ -87,12 +100,11 @@ private:
 
     void drawTopStudioBar(juce::Graphics& g) const;
     void drawTopFoldLip(juce::Graphics& g) const;
-    void drawControlDeckWell(juce::Graphics& g) const;
     void drawSectionFrame(juce::Graphics& g, juce::Rectangle<float> r, const juce::String& title, bool drawAdsrIcon = false) const;
     void drawBrandCorner(juce::Graphics& g) const;
     void draw7SegDisplay(juce::Graphics& g, juce::Rectangle<float> bezel) const;
     void draw7SegDigit(juce::Graphics& g, juce::Rectangle<float> r, uint8_t mask) const;
-    void drawHardwareLed(juce::Graphics& g, juce::Point<float> center, bool lit, float radius = 4.1f) const;
+    void drawHardwareLed(juce::Graphics& g, juce::Point<float> center, bool lit, float radius = 4.0f) const;
     void drawGlyph(juce::Graphics& g, GlyphKind kind, juce::Rectangle<float> r, bool lit) const;
     void drawNordKnob(juce::Graphics& g, const KnobItem& k, float value, bool hovered, bool active) const;
     void drawTactileButton(juce::Graphics& g, const ButtonItem& b, bool down, bool hovered) const;
@@ -103,11 +115,15 @@ private:
     void drawFloatingHud(juce::Graphics& g) const;
 
     juce::Rectangle<float> blackKeyRectFor(int keyIndex, int whiteIndexBefore) const;
+    void modWheelGrooveBounds(float& outTopY, float& outBottomY) const;
+    float modWheelFromY(float y) const;
+    float pitchStickFromX(float x) const;
     juce::String formatKnobValue(const KnobItem& k, float v) const;
     int hitTestKeybed(juce::Point<float> pt, uint8_t& outVel) const;
     void showKnobContextMenu(int knobIndex);
     void openRomChooser();
     void openSysexChooser();
+    void releaseAllHeldInputs();
 
     OpenAmNl1Processor& proc_;
     OpenAmNl1Processor::UiSnapshot snap_;
@@ -119,7 +135,7 @@ private:
     juce::Typeface::Ptr tfMono_;
     juce::Typeface::Ptr tfMichroma_;
 
-    // Pre-rendered 2x studio textures for crisp Retina & 125% scaling
+    // Pre-rendered 2x textures for crisp Retina & 125% scaling
     juce::Image chassisCache_;
     juce::Image cheekLeftCache_;
     juce::Image cheekRightCache_;
@@ -150,6 +166,8 @@ private:
     float dragStartVal_ = 0.0f;
     bool draggingPitch_ = false;
     bool draggingMod_ = false;
+    float modDragStartY_ = 0.0f;
+    float modDragStartVal_ = 0.0f;
     int heldHwBtn_ = -1;
     int activeMouseKey_ = -1;
     float activeScale_ = 1.0f;

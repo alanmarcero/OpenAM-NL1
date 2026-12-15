@@ -1,4 +1,4 @@
-// Offscreen PNG UI renderer & live hardware host verification for OpenAM-NL1.
+// Offscreen PNG UI renderer & automated UI interaction verifier for OpenAM-NL1.
 // Boots the real Clavia Nord Lead 1 v2.70 EPROM when available; otherwise renders
 // a deterministic Program 41 demonstration snapshot so UI regressions can be
 // verified without redistributing copyrighted firmware.
@@ -11,11 +11,12 @@
 
 namespace {
 
-OpenAmNl1Processor::UiSnapshot makeDemoProgram41Snapshot() {
+OpenAmNl1Processor::UiSnapshot makeDemoProgram41Snapshot(bool mode4v, float pitchOverride,
+                                                         float modOverride, bool blackKeyChord) {
     OpenAmNl1Processor::UiSnapshot s;
     s.romLoaded = true;
-    s.expansion12Voice = true;
-    s.detectedVoices = 12;
+    s.expansion12Voice = !mode4v;
+    s.detectedVoices = mode4v ? 4 : 12;
     s.romLabel = "NL1 v2.70";
     // 7-segment bitmasks matching NordLead1Board::getDisplayText(): '4' = 0x66, '1' = 0x60
     s.displayRaw[0] = 0x66;
@@ -31,9 +32,13 @@ OpenAmNl1Processor::UiSnapshot makeDemoProgram41Snapshot() {
         s.ledMask |= (1ULL << id);
     }
 
-    // Lush C-major-9 chord across C3..E4 (MIDI 48, 55, 59, 62, 64)
-    const int notes[] = { 48, 55, 59, 62, 64 };
-    for (int n : notes) {
+    // Default C-major-9 (C3, G3, B3, D4, E4), or F#-minor-9 with black keys when requested
+    const int whiteChord[] = { 48, 55, 59, 62, 64 };
+    const int blackChord[] = { 42, 49, 54, 58, 61, 66 };
+    const int* notes = blackKeyChord ? blackChord : whiteChord;
+    const int count = blackKeyChord ? 6 : 5;
+    for (int i = 0; i < count; ++i) {
+        const int n = notes[i];
         if (n < 64) {
             s.activeNotesLo |= (1ULL << n);
             continue;
@@ -43,22 +48,112 @@ OpenAmNl1Processor::UiSnapshot makeDemoProgram41Snapshot() {
 
     s.peakL = 0.62f;
     s.peakR = 0.58f;
-    s.pitchStick = 0.0f;
-    s.modWheel = 0.28f;
+    s.pitchStick = std::clamp(pitchOverride, -1.0f, 1.0f);
+    s.modWheel = std::clamp(modOverride, 0.0f, 1.0f);
 
     constexpr float kTwoPi = 6.2831853071795864769f;
     for (int i = 0; i < OpenAmNl1Processor::kScopeSize; ++i) {
-        float t = float(i) / float(OpenAmNl1Processor::kScopeSize - 1);
-        // Band-limited detuned dual-saw polyphonic chord trace
-        float v = 0.42f * std::sin(t * kTwoPi * 3.0f)
-                + 0.24f * std::sin(t * kTwoPi * 6.0f + 0.4f)
-                + 0.16f * std::sin(t * kTwoPi * 9.0f + 1.1f)
-                + 0.09f * std::sin(t * kTwoPi * 4.5f + 0.7f)
-                - 0.06f * std::sin(t * kTwoPi * 12.0f + 0.2f);
+        const float t = float(i) / float(OpenAmNl1Processor::kScopeSize - 1);
+        const float v = 0.42f * std::sin(t * kTwoPi * 3.0f)
+                      + 0.24f * std::sin(t * kTwoPi * 6.0f + 0.4f)
+                      + 0.16f * std::sin(t * kTwoPi * 9.0f + 1.1f)
+                      + 0.09f * std::sin(t * kTwoPi * 4.5f + 0.7f)
+                      - 0.06f * std::sin(t * kTwoPi * 12.0f + 0.2f);
         s.scopeL[size_t(i)] = v;
         s.scopeR[size_t(i)] = v * 0.94f;
     }
     return s;
+}
+
+juce::MouseEvent makeSyntheticMouse(juce::Component* comp, juce::Point<float> pos,
+                                    juce::ModifierKeys mods = juce::ModifierKeys::leftButtonModifier) {
+    auto src = juce::Desktop::getInstance().getMainMouseSource();
+    return juce::MouseEvent(src, pos, mods, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                            comp, comp, juce::Time::getCurrentTime(), pos,
+                            juce::Time::getCurrentTime(), 1, false);
+}
+
+int runUiInteractionChecks() {
+    OpenAmNl1Processor proc;
+    proc.setPlayConfigDetails(0, 2, 48000.0, 512);
+    proc.prepareToPlay(48000.0, 512);
+    std::unique_ptr<OpenAmNl1Editor> ed(static_cast<OpenAmNl1Editor*>(proc.createEditor()));
+    auto& panel = ed->panel();
+    int failures = 0;
+
+    auto check = [&](bool cond, const char* msg) {
+        if (!cond) {
+            std::fprintf(stderr, "UI_CHECK FAIL: %s\n", msg);
+            failures++;
+        }
+    };
+
+    // 1. 12V / 4V button toggles cleanly even with no ROM loaded
+    const auto modeBtn = panel.utilButtonBounds("mode_12v");
+    check(!modeBtn.isEmpty(), "mode_12v button bounds exist");
+    const bool initial12v = proc.getUiSnapshot().expansion12Voice;
+    panel.mouseDown(makeSyntheticMouse(&panel, modeBtn.getCentre()));
+    panel.mouseUp(makeSyntheticMouse(&panel, modeBtn.getCentre()));
+    check(proc.getUiSnapshot().expansion12Voice == !initial12v, "12V/4V toggled on first click without ROM");
+    panel.mouseDown(makeSyntheticMouse(&panel, modeBtn.getCentre()));
+    panel.mouseUp(makeSyntheticMouse(&panel, modeBtn.getCentre()));
+    check(proc.getUiSnapshot().expansion12Voice == initial12v, "12V/4V toggled back on second click");
+
+    // 2. Pitch Stick drag updates synchronously and springs back to 0.0 on mouseUp
+    const auto trough = panel.pitchTroughRect();
+    panel.mouseDown(makeSyntheticMouse(&panel, { trough.getCentreX() + 28.0f, trough.getCentreY() }));
+    check(proc.getUiSnapshot().pitchStick > 0.95f, "Pitch Stick right bend updates synchronously");
+    panel.mouseDrag(makeSyntheticMouse(&panel, { trough.getCentreX() - 28.0f, trough.getCentreY() }));
+    check(proc.getUiSnapshot().pitchStick < -0.95f, "Pitch Stick left drag updates synchronously");
+    panel.mouseUp(makeSyntheticMouse(&panel, { trough.getCentreX() - 28.0f, trough.getCentreY() }));
+    check(std::fabs(proc.getUiSnapshot().pitchStick) < 0.001f, "Pitch Stick springs back to 0.0 on mouseUp");
+
+    // 3. Stone Mod Wheel direct drag, multi-tick wheel accumulation, and double-click reset
+    const auto slot = panel.modWheelSlotRect();
+    panel.mouseDown(makeSyntheticMouse(&panel, { slot.getCentreX(), slot.getY() + 16.0f }));
+    check(proc.getUiSnapshot().modWheel > 0.98f, "Mod Wheel top click maps 1:1 to 1.0");
+    panel.mouseDrag(makeSyntheticMouse(&panel, { slot.getCentreX(), slot.getBottom() - 16.0f }));
+    check(proc.getUiSnapshot().modWheel < 0.02f, "Mod Wheel bottom drag maps 1:1 to 0.0");
+    panel.mouseUp(makeSyntheticMouse(&panel, { slot.getCentreX(), slot.getBottom() - 16.0f }));
+
+    juce::MouseWheelDetails wd{};
+    wd.deltaY = 1.0f;
+    panel.mouseWheelMove(makeSyntheticMouse(&panel, slot.getCentre(), juce::ModifierKeys()), wd);
+    panel.mouseWheelMove(makeSyntheticMouse(&panel, slot.getCentre(), juce::ModifierKeys()), wd);
+    panel.mouseWheelMove(makeSyntheticMouse(&panel, slot.getCentre(), juce::ModifierKeys()), wd);
+    check(std::fabs(proc.getUiSnapshot().modWheel - 0.15f) < 0.005f, "Mod Wheel mouseWheel accumulates 3 consecutive ticks");
+    panel.mouseDoubleClick(makeSyntheticMouse(&panel, slot.getCentre()));
+    check(std::fabs(proc.getUiSnapshot().modWheel) < 0.001f, "Mod Wheel double-click resets to 0.0");
+
+    // 4. All 49 keys (both white and black keys with Fatar offsets) hit-test 1:1
+    for (int k = 0; k < 49; ++k) {
+        const auto kr = panel.keyCenterRect(k);
+        panel.mouseDown(makeSyntheticMouse(&panel, kr.getCentre()));
+        const auto s = proc.getUiSnapshot();
+        const int midi = 36 + k;
+        const bool lit = (midi < 64) ? ((s.activeNotesLo & (1ULL << midi)) != 0)
+                                     : ((s.activeNotesHi & (1ULL << (midi - 64))) != 0);
+        if (!lit) {
+            std::fprintf(stderr, "UI_CHECK FAIL: key %d (MIDI %d) failed hit-test\n", k, midi);
+            failures++;
+        }
+        panel.mouseUp(makeSyntheticMouse(&panel, kr.getCentre()));
+    }
+
+    // 5. Focus loss releases held Pitch Stick & active key cleanly
+    panel.mouseDown(makeSyntheticMouse(&panel, { trough.getCentreX() + 20.0f, trough.getCentreY() }));
+    panel.focusLost(juce::Component::focusChangedDirectly);
+    check(std::fabs(proc.getUiSnapshot().pitchStick) < 0.001f, "focusLost resets held Pitch Stick");
+
+    // 6. Scale button sync
+    const auto s75 = panel.utilButtonBounds("scale75");
+    panel.mouseDown(makeSyntheticMouse(&panel, s75.getCentre()));
+    panel.mouseUp(makeSyntheticMouse(&panel, s75.getCentre()));
+    const int expectedW = int(std::lround(nl1ui::NordLead1Panel::kLogicalW * 0.75f));
+    check(std::abs(ed->getWidth() - expectedW) <= 2, "scale75 resizes editor width cleanly");
+
+    std::printf("OpenAMNL1Shot --verify-ui: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
+    return failures == 0 ? 0 : 1;
 }
 
 } // namespace
@@ -67,18 +162,47 @@ int main(int argc, char** argv) {
     juce::ScopedJuceInitialiser_GUI gui;
     juce::String outPath = "docs/screenshots/preview.png";
     bool forceNoRom = false;
+    bool mode4v = false;
+    bool blackKeyChord = false;
+    bool verifyUi = false;
     float scale = 1.0f;
+    float pitchOverride = 0.0f;
+    float modOverride = 0.28f;
 
     for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--verify-ui") == 0) {
+            verifyUi = true;
+            continue;
+        }
         if (std::strcmp(argv[i], "--no-rom") == 0) {
             forceNoRom = true;
+            continue;
+        }
+        if (std::strcmp(argv[i], "--4v") == 0) {
+            mode4v = true;
+            continue;
+        }
+        if (std::strcmp(argv[i], "--black-keys") == 0) {
+            blackKeyChord = true;
             continue;
         }
         if (std::strcmp(argv[i], "--scale") == 0 && i + 1 < argc) {
             scale = float(std::atof(argv[++i]));
             continue;
         }
+        if (std::strcmp(argv[i], "--pitch") == 0 && i + 1 < argc) {
+            pitchOverride = float(std::atof(argv[++i]));
+            continue;
+        }
+        if (std::strcmp(argv[i], "--mod") == 0 && i + 1 < argc) {
+            modOverride = float(std::atof(argv[++i]));
+            continue;
+        }
         outPath = argv[i];
+    }
+
+    if (verifyUi) {
+        return runUiInteractionChecks();
     }
 
     OpenAmNl1Processor proc;
@@ -108,7 +232,10 @@ int main(int argc, char** argv) {
     auto snap = proc.getUiSnapshot();
     const bool useDemo = (!snap.romLoaded && !forceNoRom);
     if (useDemo) {
-        snap = makeDemoProgram41Snapshot();
+        snap = makeDemoProgram41Snapshot(mode4v, pitchOverride, modOverride, blackKeyChord);
+    }
+    if (forceNoRom && mode4v) {
+        snap.expansion12Voice = false;
     }
 
     std::printf("OpenAMNL1Shot: rom=%d (%s) demo=%d voices=%d display=[%s] peakL=%.4f peakR=%.4f leds=0x%013llX\n",
@@ -119,10 +246,10 @@ int main(int argc, char** argv) {
     const int targetW = int(std::lround(float(nl1ui::NordLead1Panel::kLogicalW) * scale));
     const int targetH = int(std::lround(float(nl1ui::NordLead1Panel::kLogicalH) * scale));
     ed->setSize(targetW, targetH);
-    if (useDemo) {
+    if (useDemo || (forceNoRom && mode4v)) {
         ed->panel().setPreviewSnapshot(snap);
     }
-    if (!useDemo) {
+    if (!useDemo && !(forceNoRom && mode4v)) {
         ed->panel().refreshSnapshot();
     }
 
