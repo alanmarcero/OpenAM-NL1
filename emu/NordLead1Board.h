@@ -15,7 +15,7 @@ namespace nl1 {
 // - 512 KB EPROM (27C4001 / 27C040), 256 KB Fast SRAM, 2 KB 24C16 I2C EEPROM
 // - 1x (4-voice stock) or 3x (12-voice expansion) Motorola DSP56002 in SSI daisy chain
 // - 4096 Hz PIT timer, 31,250 bps SCI MIDI UART, GPT PWMB Pitch Stick feedback loop
-// - 29-channel pipelined 8-bit ADC (25 knobs + Pitch Stick + Mod Wheel + Pedal)
+// - 29-channel pipelined 8-bit ADC (26 knobs + Pitch Stick + Mod Wheel + Pedal)
 // - 32-bit Front Panel button matrix, 48 multiplexed panel LEDs + 2-digit 7-segment display
 // - 49-key dual-contact velocity keybed scanner
 class NordLead1Board {

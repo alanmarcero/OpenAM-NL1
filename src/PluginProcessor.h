@@ -95,6 +95,7 @@ public:
 
     // ROM & SysEx Management (accepts .bin, .rom, or .zip containing the 512 KB EPROM!)
     bool loadRomFile(const juce::File& file);
+    bool loadRomMemory(const uint8_t* data, size_t len, const juce::String& label = {});
     bool autoDiscoverAndLoadRom();
     bool loadSysexFile(const juce::File& file);
     bool exportEepromDump(const juce::File& file);
@@ -124,6 +125,8 @@ private:
     bool loadRomBytesInternal(const uint8_t* data, size_t len, const juce::String& label, const juce::File& sourceFile);
     void pushAllParametersToBoardLocked();
     void updateUiSnapshotLocked();
+    int nextTapExpirySampleLocked(int maxSamples) const;
+    bool advanceTapsLocked(int samples);
     void saveLastRomPath(const juce::File& file);
     juce::File readLastRomPath() const;
 
