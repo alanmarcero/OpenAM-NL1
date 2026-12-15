@@ -1,0 +1,72 @@
+#include "emu/Dsp56002.h"
+#include <cmath>
+#include <cstdio>
+
+namespace {
+int failures = 0;
+#define CHECK(cond, msg) do { if (!(cond)) { std::fprintf(stderr, "FAIL: %s\n", msg); failures++; } } while(0)
+} // namespace
+
+int main() {
+    nl1::Dsp56002 dsp;
+
+    // 1. Verify internal 256-word Sine ROM @ Y:$0100..$01FF
+    CHECK(dsp.readY(0x0100) == 0x000000u, "Sine ROM Y:$0100 == 0");
+    CHECK(dsp.readY(0x0140) == 0x7FFFFFu, "Sine ROM Y:$0140 == +1.0 (0x7FFFFF)");
+    CHECK(dsp.readY(0x01C0) == 0x800001u || dsp.readY(0x01C0) == 0x800000u, "Sine ROM Y:$01C0 == -1.0");
+
+    // 2. Boot a tiny DSP56002 program via HI08 Host Boot Mode 2:
+    //    P:$000: MOVE #$400000, X0   -> test fractional 0.5 * 0.5 = 0.25 (0x200000)
+    //    P:$000: MPY X0, X0, A       (0x200080) with X0=0x400000 -> A1 = 0x200000
+    //    P:$001: MAC X0, Y0, A       (0x2000D2) with Y0=0x400000 -> A1 = 0x400000
+    //    P:$002: MOVEP A, X:$FFEF    (0x08CE2F) -> SSI TX = 0x400000
+    auto sendBootWord = [&](uint32_t w) {
+        dsp.hostWrite(5, uint8_t((w >> 16) & 0xFFu));
+        dsp.hostWrite(6, uint8_t((w >> 8) & 0xFFu));
+        dsp.hostWrite(7, uint8_t(w & 0xFFu));
+    };
+    sendBootWord(0x200080u); // MPY +X0, X0, A
+    sendBootWord(0x2000D2u); // MAC +Y0, X0, A
+    sendBootWord(0x08CE2Fu); // MOVEP A, X:$FFEF (SSI TX)
+    dsp.hostWrite(0, 0x08u); // Set ICR HF0 -> terminate Host Boot Mode 2, start running at P:$000
+
+    CHECK(dsp.isRunning() && !dsp.isBootMode() && dsp.bootWordCount() == 3, "HI08 Host Boot Mode 2");
+
+    dsp.x0_ = 0x400000u; // +0.5
+    dsp.y0_ = 0x400000u; // +0.5
+    dsp.setSsiTxReady(true);
+    int32_t ssiOut = 0;
+    bool gotTx = dsp.runUntilSsiTx(16, ssiOut);
+    CHECK(gotTx && ssiOut == 0x400000, "Fractional MPY + MAC + SSI TX (0.5*0.5 + 0.5*0.5 == 0.5)");
+
+    // 3. Test Dual XY parallel move (Wy=bit 22, Wx=bit 15) + Modulo addressing (M0=3 -> mod 4)
+    dsp.reset();
+    dsp.writeX(0x0010, 0x112233u);
+    dsp.writeY(0x0020, 0x445566u);
+    // Dual XY: Wy=1 (read Y -> Y0), Wx=1 (read X -> X0), R0+, R4+, NOP ALU:
+    // bit23=1, bit22(Wy)=1, mmy=3(21..20=11), ee=0(X0), ff=0(Y0), bit15(Wx)=1, rry=0(R4), mmx=3(12..11=11), rrx=0(R0)
+    // = 1111 0000 1001 1000 0000 0000 = 0xF09800
+    sendBootWord(0xF09800u);
+    sendBootWord(0x08CE2Fu);
+    dsp.hostWrite(0, 0x08u);
+    dsp.r_[0] = 0x0013; // End of mod-4 buffer 0x0010..0x0013
+    dsp.r_[4] = 0x0020;
+    dsp.writeP(0x0010, 0); // dummy
+    // Set M0 = 3 (modulo 4) via MOVEC / direct register? Use writeP + MOVEC #3, M0 (0x0503A0 + reg 0x20 -> 0x0503A0)
+    dsp.reset();
+    dsp.writeX(0x0013, 0x112233u);
+    dsp.writeY(0x0020, 0x445566u);
+    sendBootWord(0x0503A0u); // MOVEC #$03, M0 (buffer size = 4)
+    sendBootWord(0xF09800u); // MOVE X:(R0)+, X0  Y:(R4)+, Y0
+    dsp.hostWrite(0, 0x08u);
+    dsp.r_[0] = 0x0013;
+    dsp.r_[4] = 0x0020;
+    dsp.step(); // MOVEC #$03, M0
+    dsp.step(); // Dual XY move
+    CHECK(dsp.x0_ == 0x112233u && dsp.y0_ == 0x445566u, "Dual XY simultaneous X:(R0)+ & Y:(R4)+ read");
+    CHECK(dsp.r_[0] == 0x0010u && dsp.r_[4] == 0x0021u, "Modulo AGU wraparound (R0: 0x0013 -> 0x0010 with M0=3)");
+    CHECK(dsp.getUnknownOpCount() == 0, "Zero unknown DSP56002 opcodes");
+
+    std::printf("test_dsp56002: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
+    return failures == 0 ? 0 : 1;
+}
