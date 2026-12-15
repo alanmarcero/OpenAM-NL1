@@ -1,10 +1,10 @@
 #include "PluginEditor.h"
 
 OpenAmNl1Look::OpenAmNl1Look() {
-    setColour(juce::PopupMenu::backgroundColourId, juce::Colour(0xFF191C22));
-    setColour(juce::PopupMenu::textColourId, juce::Colour(0xFFF4F6FA));
-    setColour(juce::PopupMenu::headerTextColourId, juce::Colour(0xFFE2B463));
-    setColour(juce::PopupMenu::highlightedBackgroundColourId, juce::Colour(0xFFC01B23));
+    setColour(juce::PopupMenu::backgroundColourId, juce::Colour(0xFF17191E));
+    setColour(juce::PopupMenu::textColourId, juce::Colour(0xFFF5F6F8));
+    setColour(juce::PopupMenu::headerTextColourId, juce::Colour(0xFFFF8E94));
+    setColour(juce::PopupMenu::highlightedBackgroundColourId, juce::Colour(0xFFC41E26));
     setColour(juce::PopupMenu::highlightedTextColourId, juce::Colours::white);
 }
 
