@@ -44,7 +44,6 @@ static constexpr KnobParamSpec kKnobParams[] = {
 
 static bool looksLikeNordLead1Rom(const uint8_t* data, size_t size) {
     if (!data || size != nl1::NordLead1Board::kRomSize) return false;
-    // MC68331 reset vector SSP = 0x00140000 and bootloader PC in 0x000000..0x000FFF
     uint32_t ssp = (uint32_t(data[0]) << 24) | (uint32_t(data[1]) << 16)
                  | (uint32_t(data[2]) << 8)  | uint32_t(data[3]);
     uint32_t pc  = (uint32_t(data[4]) << 24) | (uint32_t(data[5]) << 16)
@@ -95,37 +94,105 @@ juce::String OpenAmNl1Processor::paramIdForAdc(int adcCh) {
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout OpenAmNl1Processor::createParameterLayout() {
-    juce::AudioProcessorValueTreeState::ParameterLayout layout;
+    auto grpPerf = std::make_unique<juce::AudioProcessorParameterGroup>("perf", "Performance", "|");
+    auto grpLfo  = std::make_unique<juce::AudioProcessorParameterGroup>("lfo",  "LFO & Mod Env", "|");
+    auto grpOsc  = std::make_unique<juce::AudioProcessorParameterGroup>("osc",  "Oscillators", "|");
+    auto grpFilt = std::make_unique<juce::AudioProcessorParameterGroup>("filt", "Filter", "|");
+    auto grpAmp  = std::make_unique<juce::AudioProcessorParameterGroup>("amp",  "Amplifier", "|");
+    auto grpHw   = std::make_unique<juce::AudioProcessorParameterGroup>("hw",   "Hardware", "|");
+
     for (const auto& spec : kKnobParams) {
-        layout.add(std::make_unique<juce::AudioParameterFloat>(
+        auto attrs = juce::AudioParameterFloatAttributes()
+            .withStringFromValueFunction([](float v, int) {
+                return juce::String(juce::roundToInt(v * 100.0f)) + "%";
+            });
+        auto p = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID{ spec.id, 1 }, spec.name,
-            juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), spec.defaultVal));
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), spec.defaultVal, attrs);
+
+        const juce::String sid(spec.id);
+        if (sid.startsWith("lfo") || sid.startsWith("mod_"))
+            grpLfo->addChild(std::move(p));
+        else if (sid.startsWith("osc") || sid == "fm_amt")
+            grpOsc->addChild(std::move(p));
+        else if (sid.startsWith("filt"))
+            grpFilt->addChild(std::move(p));
+        else if (sid.startsWith("amp") || sid == "patch_gain")
+            grpAmp->addChild(std::move(p));
+        else
+            grpPerf->addChild(std::move(p));
     }
-    layout.add(std::make_unique<juce::AudioParameterFloat>(
+
+    auto trimAttrs = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([](float v, int) {
+            const float db = 20.0f * std::log10(std::max(0.01f, v));
+            return juce::String::formatted("%+.1f dB", db);
+        });
+    grpHw->addChild(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{ "output_trim", 1 }, "Output Trim",
-        juce::NormalisableRange<float>(0.5f, 3.0f, 0.01f), 1.85f));
-    layout.add(std::make_unique<juce::AudioParameterBool>(
+        juce::NormalisableRange<float>(0.5f, 3.0f, 0.01f), 1.85f, trimAttrs));
+    grpHw->addChild(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID{ "expansion_12v", 1 }, "12-Voice Expansion", true));
+
+    juce::AudioProcessorValueTreeState::ParameterLayout layout;
+    layout.add(std::move(grpPerf));
+    layout.add(std::move(grpLfo));
+    layout.add(std::move(grpOsc));
+    layout.add(std::move(grpFilt));
+    layout.add(std::move(grpAmp));
+    layout.add(std::move(grpHw));
     return layout;
 }
 
 OpenAmNl1Processor::OpenAmNl1Processor()
-    : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)),
+    : AudioProcessor(BusesProperties()
+                         .withOutput("Output", juce::AudioChannelSet::stereo(), true)
+                         .withOutput("Slot B", juce::AudioChannelSet::stereo(), false)
+                         .withOutput("Slot C", juce::AudioChannelSet::stereo(), false)
+                         .withOutput("Slot D", juce::AudioChannelSet::stereo(), false)),
       board_(std::make_unique<nl1::NordLead1Board>()),
-      apvts_(*this, nullptr, "PARAMS", createParameterLayout()) {
+      apvts_(*this, nullptr, "PARAMS", createParameterLayout()),
+      midiCc_(apvts_) {
     for (const auto& spec : kKnobParams) {
         apvts_.addParameterListener(spec.id, this);
     }
     apvts_.addParameterListener("output_trim", this);
     apvts_.addParameterListener("expansion_12v", this);
 
+    extSettings_.qwertyCaptureEnabled = (wrapperType == wrapperType_Standalone);
+    extSettings_.rt.limiterMode = static_cast<int>(suite::SafetyLimiter::Mode::SoftClip);
+    if (wrapperType != wrapperType_Undefined)
+        extSettings_.loadDefaults("OpenAM-NL1");
+    if (wrapperType != wrapperType_Standalone)
+        extSettings_.qwertyCaptureEnabled = false;
+
+    safetyLimiter_.prepare(currentSampleRate_);
+    postFx_.prepare(currentSampleRate_);
+    refreshAudioThreadSettings();
+
     if (!autoDiscoverAndLoadRom()) {
-        const juce::ScopedLock sl(boardLock_);
-        updateUiSnapshotLocked();
+        publishUiSnapshot();
     }
+
+    patchManager_.setCartridgeSlots({
+        { "pcmcia_slot", "PCMCIA Card", {} }
+    });
+    if (wrapperType != wrapperType_Undefined)
+        patchManager_.loadDatabase();
+    syncPatchBankManager();
+
+    savedEditBlob_ = captureKnobStateBlob();
+    undoManager_.reset(savedEditBlob_);
+    abSlots_.captureCurrentIntoActive(savedEditBlob_);
+
+    lastSession_.initialize();
+    if (juce::MessageManager::getInstanceWithoutCreating() != nullptr)
+        startTimerHz(30);
 }
 
 OpenAmNl1Processor::~OpenAmNl1Processor() {
+    stopTimer();
+    lastSession_.shutdown();
     for (const auto& spec : kKnobParams) {
         apvts_.removeParameterListener(spec.id, this);
     }
@@ -133,9 +200,15 @@ OpenAmNl1Processor::~OpenAmNl1Processor() {
     apvts_.removeParameterListener("expansion_12v", this);
 }
 
+void OpenAmNl1Processor::timerCallback() {
+    const int wanted = desiredLatencySamples_.load(std::memory_order_acquire);
+    if (wanted != getLatencySamples())
+        setLatencySamples(wanted);
+}
+
 void OpenAmNl1Processor::parameterChanged(const juce::String& parameterID, float newValue) {
     if (parameterID == "output_trim") {
-        outputGainLinear_ = std::clamp(newValue, 0.25f, 4.0f);
+        outputGainLinear_.store(std::clamp(newValue, 0.25f, 4.0f), std::memory_order_relaxed);
         return;
     }
     if (parameterID == "expansion_12v") {
@@ -144,8 +217,7 @@ void OpenAmNl1Processor::parameterChanged(const juce::String& parameterID, float
     }
     for (const auto& spec : kKnobParams) {
         if (parameterID == spec.id) {
-            const juce::ScopedLock sl(boardLock_);
-            if (board_) board_->setKnobNorm(spec.adcCh, newValue);
+            uiCmdQueue_.push({ HwCmdKind::SetKnobAdc, spec.adcCh, 0, std::clamp(newValue, 0.0f, 1.0f) });
             return;
         }
     }
@@ -155,11 +227,12 @@ void OpenAmNl1Processor::pushAllParametersToBoardLocked() {
     if (!board_) return;
     for (const auto& spec : kKnobParams) {
         if (auto* p = apvts_.getRawParameterValue(spec.id)) {
-            board_->setKnobNorm(spec.adcCh, p->load());
+            const float eff = midiCc_.valueFor(p);
+            board_->setKnobNorm(spec.adcCh, eff);
         }
     }
     if (auto* p = apvts_.getRawParameterValue("output_trim")) {
-        outputGainLinear_ = std::clamp(p->load(), 0.25f, 4.0f);
+        outputGainLinear_.store(std::clamp(p->load(), 0.25f, 4.0f), std::memory_order_relaxed);
     }
     board_->setPitchStick(pitchStickUi_);
     board_->setModWheel(modWheelUi_);
@@ -168,6 +241,11 @@ void OpenAmNl1Processor::pushAllParametersToBoardLocked() {
 bool OpenAmNl1Processor::loadRomBytesInternal(const uint8_t* data, size_t len,
                                               const juce::String& label, const juce::File& sourceFile) {
     if (!looksLikeNordLead1Rom(data, len)) return false;
+
+    const juce::String sha = suite::sha256Hex(data, len);
+    const juce::String crc = juce::String::formatted("%08X", suite::crc32(data, len));
+
+    boardSwapBusy_.store(true, std::memory_order_release);
     {
         const juce::ScopedLock sl(boardLock_);
         board_->setHostSampleRate(currentSampleRate_);
@@ -176,16 +254,30 @@ bool OpenAmNl1Processor::loadRomBytesInternal(const uint8_t* data, size_t len,
             exp12 = (p->load() >= 0.5f);
         }
         board_->setExpansion12Voice(exp12);
-        if (!board_->loadRom(data, len)) return false;
-        activeTaps_.clear();
+        if (!board_->loadRom(data, len)) {
+            boardSwapBusy_.store(false, std::memory_order_release);
+            return false;
+        }
+        uiCmdQueue_.clear();
+        activeTapCount_ = 0;
+        uiButtonMaskShadow_.store(0u, std::memory_order_release);
         board_->setButtonMask(0);
-        pushAllParametersToBoardLocked();
         board_->fastBoot();
-        romLabel_ = label.isNotEmpty() ? label : "NL1 v2.70";
-        romPath_ = sourceFile.getFullPathName();
-        updateUiSnapshotLocked();
+        pushAllParametersToBoardLocked();
+        midiOutFramer_.reset();
+        {
+            std::lock_guard<std::mutex> ml(metaMutex_);
+            romLabel_ = label.isNotEmpty() ? label : "NL1 v2.70";
+            romPath_ = sourceFile.getFullPathName();
+            romSha256_ = sha;
+            romCrc32Hex_ = crc;
+        }
+        publishUiSnapshot();
     }
+    boardSwapBusy_.store(false, std::memory_order_release);
+
     if (sourceFile.existsAsFile()) saveLastRomPath(sourceFile);
+    lastSession_.markDirty();
     return true;
 }
 
@@ -227,11 +319,9 @@ bool OpenAmNl1Processor::autoDiscoverAndLoadRom() {
     auto docDir = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("OpenAM-NL1/roms");
     auto dlDir  = juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("Downloads");
 
-    // 1. Saved user ROM path
     auto saved = readLastRomPath();
     if (saved.existsAsFile() && loadRomFile(saved)) return true;
 
-    // 2. Local roms/ directories & executable siblings
     searchDirs.push_back(cwdDir.getChildFile("roms"));
     searchDirs.push_back(exeDir.getChildFile("roms"));
     searchDirs.push_back(exeDir.getParentDirectory().getChildFile("roms"));
@@ -245,7 +335,6 @@ bool OpenAmNl1Processor::autoDiscoverAndLoadRom() {
         }
     }
 
-    // 3. Downloads folder (matches Clavia Nord Lead 1 EPROM .bin/.rom/.zip cleanly!)
     if (dlDir.isDirectory()) {
         for (const auto& f : dlDir.findChildFiles(juce::File::findFiles, false, "*Nord*Lead*1*.*")) {
             if (loadRomFile(f)) return true;
@@ -258,19 +347,28 @@ bool OpenAmNl1Processor::loadSysexFile(const juce::File& file) {
     juce::MemoryBlock mb;
     if (!file.loadFileAsData(mb) || mb.getSize() < 4) return false;
     const auto* bytes = static_cast<const uint8_t*>(mb.getData());
-    const juce::ScopedLock sl(boardLock_);
-    if (!board_ || !board_->hasRom()) return false;
-    // Feed SysEx cleanly through the MC68331 hardware SCI MIDI UART
-    size_t pos = 0;
-    while (pos < mb.getSize()) {
-        size_t chunk = std::min<size_t>(64, mb.getSize() - pos);
-        board_->sendMidiMessage(bytes + pos, chunk);
-        board_->advanceMs(double(chunk) * 0.45 + 4.0); // Authentic 31.25 kbps UART pace
-        pos += chunk;
+    const bool turbo = getExtendedSettings().rt.turboMidi;
+
+    boardSwapBusy_.store(true, std::memory_order_release);
+    bool ok = false;
+    {
+        const juce::ScopedLock sl(boardLock_);
+        if (board_ && board_->hasRom()) {
+            size_t pos = 0;
+            while (pos < mb.getSize()) {
+                const size_t chunk = std::min<size_t>(64, mb.getSize() - pos);
+                board_->sendMidiMessage(bytes + pos, chunk);
+                board_->advanceMs(turbo ? (double(chunk) * 0.20 + 2.0) : (double(chunk) * 0.45 + 4.0));
+                pos += chunk;
+            }
+            board_->advanceMs(30.0);
+            publishUiSnapshot();
+            ok = true;
+        }
     }
-    board_->advanceMs(30.0);
-    updateUiSnapshotLocked();
-    return true;
+    boardSwapBusy_.store(false, std::memory_order_release);
+    if (ok) lastSession_.markDirty();
+    return ok;
 }
 
 bool OpenAmNl1Processor::exportEepromDump(const juce::File& file) {
@@ -280,23 +378,217 @@ bool OpenAmNl1Processor::exportEepromDump(const juce::File& file) {
     return file.replaceWithData(data.data(), data.size());
 }
 
-juce::String OpenAmNl1Processor::getRomPath() const {
+bool OpenAmNl1Processor::exportCurrentSysex(const juce::File& file) {
+    // Wrap 24C16 User EEPROM bank into Clavia Nord Lead 1 SysEx container (F0 33 00 04 ... F7)
     const juce::ScopedLock sl(boardLock_);
+    if (!board_) return false;
+    const auto& ee = board_->eeprom().data();
+    std::vector<uint8_t> syx;
+    syx.reserve(ee.size() * 2 + 8);
+    syx.push_back(0xF0);
+    syx.push_back(0x33); // Clavia
+    syx.push_back(0x00); // Channel 1
+    syx.push_back(0x04); // Nord Lead 1 model ID
+    syx.push_back(0x01); // Bank dump marker
+    for (uint8_t b : ee) {
+        syx.push_back(uint8_t(b & 0x0Fu));
+        syx.push_back(uint8_t((b >> 4) & 0x0Fu));
+    }
+    syx.push_back(0xF7);
+    return file.replaceWithData(syx.data(), syx.size());
+}
+
+bool OpenAmNl1Processor::importPcmciaCard(const juce::File& file) {
+    if (!file.existsAsFile()) return false;
+    const bool ok = file.hasFileExtension("syx") ? loadSysexFile(file) : false;
+    if (ok) {
+        patchManager_.setCartridgePath("pcmcia_slot", file.getFullPathName());
+        syncPatchBankManager();
+    }
+    return ok;
+}
+
+juce::String OpenAmNl1Processor::getRomPath() const {
+    std::lock_guard<std::mutex> ml(metaMutex_);
     return romPath_;
 }
 
-void OpenAmNl1Processor::prepareToPlay(double sampleRate, int) {
-    const juce::ScopedLock sl(boardLock_);
-    currentSampleRate_ = (sampleRate >= 8000.0) ? sampleRate : 48000.0;
-    if (board_) {
-        board_->setHostSampleRate(currentSampleRate_);
-    }
+juce::String OpenAmNl1Processor::getRomSha256() const {
+    std::lock_guard<std::mutex> ml(metaMutex_);
+    return romSha256_;
 }
 
-void OpenAmNl1Processor::releaseResources() {}
+juce::String OpenAmNl1Processor::getRomCrc32Hex() const {
+    std::lock_guard<std::mutex> ml(metaMutex_);
+    return romCrc32Hex_;
+}
+
+void OpenAmNl1Processor::prepareToPlay(double sampleRate, int) {
+    currentSampleRate_ = (sampleRate >= 8000.0) ? sampleRate : 48000.0;
+    safetyLimiter_.prepare(currentSampleRate_);
+    postFx_.prepare(currentSampleRate_);
+    refreshAudioThreadSettings();
+    setLatencySamples(safetyLimiter_.latencySamples());
+    midiOutFramer_.reset();
+    hostWasPlaying_ = false;
+    midiClockAccumSamples_ = 0.0;
+
+    boardSwapBusy_.store(true, std::memory_order_release);
+    {
+        const juce::ScopedLock sl(boardLock_);
+        if (board_)
+            board_->setHostSampleRate(currentSampleRate_);
+    }
+    boardSwapBusy_.store(false, std::memory_order_release);
+}
+
+void OpenAmNl1Processor::releaseResources() {
+    safetyLimiter_.reset();
+    postFx_.reset();
+}
 
 bool OpenAmNl1Processor::isBusesLayoutSupported(const BusesLayout& layouts) const {
-    return layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
+    if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo())
+        return false;
+    for (int b = 1; b < layouts.outputBuses.size(); ++b) {
+        const auto& cs = layouts.outputBuses[b];
+        if (!cs.isDisabled() && cs != juce::AudioChannelSet::stereo())
+            return false;
+    }
+    return true;
+}
+
+void OpenAmNl1Processor::drainUiCommandsOnAudio() noexcept {
+    HwCommand cmd;
+    while (uiCmdQueue_.pop(cmd)) {
+        if (!board_) continue;
+        switch (cmd.kind) {
+        case HwCmdKind::PressButton: {
+            const int bit = cmd.arg1;
+            const bool pressed = (cmd.arg2 != 0);
+            for (int i = 0; i < activeTapCount_; ) {
+                if (activeTaps_[size_t(i)].bit == bit) {
+                    activeTaps_[size_t(i)] = activeTaps_[size_t(--activeTapCount_)];
+                    continue;
+                }
+                ++i;
+            }
+            board_->setButton(bit, pressed);
+            break;
+        }
+        case HwCmdKind::TapButton: {
+            const int bit = cmd.arg1;
+            const int holdMs = std::clamp(cmd.arg2, 10, 500);
+            const int holdSamples = std::max(1, int(std::lround(currentSampleRate_ * double(holdMs) * 0.001)));
+            board_->setButton(bit, true);
+            bool updated = false;
+            for (int i = 0; i < activeTapCount_; ++i) {
+                if (activeTaps_[size_t(i)].bit == bit) {
+                    activeTaps_[size_t(i)].samplesLeft = holdSamples;
+                    updated = true;
+                    break;
+                }
+            }
+            if (!updated && activeTapCount_ < kMaxActiveTaps)
+                activeTaps_[size_t(activeTapCount_++)] = { bit, holdSamples };
+            break;
+        }
+        case HwCmdKind::SetKnobAdc:
+            board_->setKnobNorm(cmd.arg1, std::clamp(cmd.fval, 0.0f, 1.0f));
+            break;
+        case HwCmdKind::SetPitchStick:
+            pitchStickUi_ = std::clamp(cmd.fval, -1.0f, 1.0f);
+            board_->setPitchStick(pitchStickUi_);
+            break;
+        case HwCmdKind::SetModWheel:
+            modWheelUi_ = std::clamp(cmd.fval, 0.0f, 1.0f);
+            board_->setModWheel(modWheelUi_);
+            break;
+        case HwCmdKind::SetKeybedKey: {
+            const int k = std::clamp(cmd.arg1, 0, 48);
+            const bool down = (cmd.arg2 > 0);
+            const uint8_t vel = uint8_t(std::clamp(cmd.arg2, 1, 127));
+            if (board_->hasRom())
+                board_->setKeybedKey(k, down, vel);
+            const int midiNote = 36 + k;
+            if (down) {
+                if (midiNote < 64) activeNotesLo_ |= (1ULL << midiNote);
+                else if (midiNote < 128) activeNotesHi_ |= (1ULL << (midiNote - 64));
+            } else {
+                if (midiNote < 64) activeNotesLo_ &= ~(1ULL << midiNote);
+                else if (midiNote < 128) activeNotesHi_ &= ~(1ULL << (midiNote - 64));
+            }
+            break;
+        }
+        case HwCmdKind::SendMidiNote: {
+            const int n = std::clamp(cmd.arg1, 0, 127);
+            const bool down = (cmd.arg2 > 0);
+            const uint8_t vel = uint8_t(std::clamp(cmd.arg2, 1, 127));
+            if (board_->hasRom()) {
+                if (down) board_->sendMidiNoteOn(0, uint8_t(n), vel);
+                else board_->sendMidiNoteOff(0, uint8_t(n), 0);
+            }
+            if (down) {
+                if (n < 64) activeNotesLo_ |= (1ULL << n);
+                else activeNotesHi_ |= (1ULL << (n - 64));
+            } else {
+                if (n < 64) activeNotesLo_ &= ~(1ULL << n);
+                else activeNotesHi_ &= ~(1ULL << (n - 64));
+            }
+            break;
+        }
+        case HwCmdKind::SelectProgram: {
+            const int p = std::clamp(cmd.arg1, 0, 98);
+            currentProgram_.store(p, std::memory_order_relaxed);
+            if (board_->hasRom())
+                board_->sendMidiProgramChange(0, uint8_t(p));
+            break;
+        }
+        case HwCmdKind::Panic: {
+            activeNotesLo_ = 0;
+            activeNotesHi_ = 0;
+            uiActiveNotesLoShadow_.store(0, std::memory_order_relaxed);
+            uiActiveNotesHiShadow_.store(0, std::memory_order_relaxed);
+            if (board_->hasRom()) {
+                const uint8_t cc120[3] = { 0xB0, 120, 0 };
+                const uint8_t cc123[3] = { 0xB0, 123, 0 };
+                board_->sendMidiMessage(cc120, 3);
+                board_->sendMidiMessage(cc123, 3);
+            }
+            break;
+        }
+        }
+    }
+    uiShadowDirty_.store(false, std::memory_order_release);
+}
+
+void OpenAmNl1Processor::syncHostMidiClock(int numSamples) noexcept {
+    if (!board_ || !board_->hasRom()) return;
+    double bpm = 120.0;
+    bool playing = false;
+    if (auto* ph = getPlayHead()) {
+        if (const auto pos = ph->getPosition()) {
+            if (pos->getBpm().hasValue() && *pos->getBpm() > 20.0)
+                bpm = std::clamp(*pos->getBpm(), 30.0, 300.0);
+            playing = pos->getIsPlaying();
+        }
+    }
+    if (playing && !hostWasPlaying_) {
+        board_->sendMidiByte(0xFA); // MIDI Start
+        midiClockAccumSamples_ = 0.0;
+    } else if (!playing && hostWasPlaying_) {
+        board_->sendMidiByte(0xFC); // MIDI Stop
+    }
+    hostWasPlaying_ = playing;
+
+    if (playing) {
+        const double samplesPerClock = (currentSampleRate_ * 60.0) / (bpm * 24.0);
+        midiClockAccumSamples_ += double(numSamples);
+        while (midiClockAccumSamples_ >= samplesPerClock) {
+            midiClockAccumSamples_ -= samplesPerClock;
+            board_->sendMidiByte(0xF8); // 24 PPQ MIDI Timing Clock
+        }
+    }
 }
 
 void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) {
@@ -304,19 +596,37 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
     const int numSamples = buffer.getNumSamples();
     if (numSamples <= 0) return;
 
-    auto* outL = buffer.getWritePointer(0);
-    auto* outR = buffer.getNumChannels() > 1 ? buffer.getWritePointer(1) : nullptr;
+    const double blockStartMs = juce::Time::getMillisecondCounterHiRes();
 
-    const juce::ScopedTryLock tl(boardLock_);
-    if (!tl.isLocked() || !board_) {
+    // Only skip if an offline ROM swap / full state reload is actively replacing board memory.
+    // Normal UI interaction (knobs, buttons, taps, pitch/mod, keybed, snapshots) NEVER blocks audio!
+    if (boardSwapBusy_.load(std::memory_order_acquire) || !board_) {
         buffer.clear();
         return;
     }
 
+    rtSettingsAudio_ = rtSettingsBuf_.read();
+    drainUiCommandsOnAudio();
+
+    auto* outL = buffer.getWritePointer(0);
+    auto* outR = buffer.getNumChannels() > 1 ? buffer.getWritePointer(1) : outL;
+
     if (!board_->hasRom()) {
-        if (advanceTapsLocked(numSamples)) updateUiSnapshotLocked();
+        if (advanceTapsLocked(numSamples))
+            publishUiSnapshot();
         buffer.clear();
         return;
+    }
+
+    // Bridge DAW tempo & transport into MC68331 MIDI Clock (0xF8 / 0xFA / 0xFC)
+    syncHostMidiClock(numSamples);
+
+    double bpmForFx = 120.0;
+    if (auto* ph = getPlayHead()) {
+        if (const auto pos = ph->getPosition()) {
+            if (pos->getBpm().hasValue())
+                bpmForFx = std::clamp(*pos->getBpm(), 30.0, 300.0);
+        }
     }
 
     // Deliver incoming host MIDI events and button tap releases at sample-accurate sub-block boundaries
@@ -325,68 +635,110 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
         while (cursor < targetPos) {
             const int remaining = targetPos - cursor;
             const int step = nextTapExpirySampleLocked(remaining);
-            board_->renderAudio(outL + cursor, outR ? (outR + cursor) : nullptr, step);
+            board_->renderAudio(outL + cursor, (outR != outL) ? (outR + cursor) : nullptr, step);
             cursor += step;
             advanceTapsLocked(step);
         }
     };
+
     for (const auto metadata : midiMessages) {
         const int evPos = std::clamp(metadata.samplePosition, cursor, numSamples);
-        if (evPos > cursor) {
+        if (evPos > cursor)
             renderSegment(evPos);
-        }
+
         const auto msg = metadata.getMessage();
+        const int chFilter = rtSettingsAudio_.midiChannelFilter;
+        if (!msg.isSysEx() && chFilter > 0 && msg.getChannel() > 0 && msg.getChannel() != chFilter)
+            continue;
+
+        if (msg.isProgramChange()) {
+            if (rtSettingsAudio_.ignoreProgramChange)
+                continue;
+            const int pc = std::clamp(msg.getProgramChangeNumber(), 0, 98);
+            currentProgram_.store(pc, std::memory_order_relaxed);
+            midiCc_.clearPerformance();
+            board_->sendMidiProgramChange(0, uint8_t(pc));
+            continue;
+        }
+
+        if (msg.isControllerOfType(121)) {
+            midiCc_.clearPerformance();
+            const uint8_t raw121[3] = { 0xB0, 121, 0 };
+            board_->sendMidiMessage(raw121, 3);
+            continue;
+        }
+
+        if (msg.isController() && midiCc_.applyCc(msg.getControllerNumber(), msg.getControllerValue())) {
+            for (const auto& spec : kKnobParams) {
+                if (auto* p = apvts_.getRawParameterValue(spec.id))
+                    board_->setKnobNorm(spec.adcCh, midiCc_.valueFor(p));
+            }
+            lastSession_.markDirty();
+            continue;
+        }
+
+        if (msg.isNoteOn()) {
+            const int lockedNote = suite::applyScaleLock(
+                msg.getNoteNumber(),
+                rtSettingsAudio_.scaleLockRoot,
+                static_cast<suite::ScaleLockType>(rtSettingsAudio_.scaleLockType));
+            const int vel = suite::shapeVelocity127(msg.getVelocity(), rtSettingsAudio_.velocityCurve);
+            board_->sendMidiNoteOn(uint8_t(std::max(0, msg.getChannel() - 1)), uint8_t(lockedNote), uint8_t(vel));
+            if (lockedNote < 64) activeNotesLo_ |= (1ULL << lockedNote);
+            else if (lockedNote < 128) activeNotesHi_ |= (1ULL << (lockedNote - 64));
+            continue;
+        }
+        if (msg.isNoteOff()) {
+            const int lockedNote = suite::applyScaleLock(
+                msg.getNoteNumber(),
+                rtSettingsAudio_.scaleLockRoot,
+                static_cast<suite::ScaleLockType>(rtSettingsAudio_.scaleLockType));
+            board_->sendMidiNoteOff(uint8_t(std::max(0, msg.getChannel() - 1)), uint8_t(lockedNote), 0);
+            if (lockedNote < 64) activeNotesLo_ &= ~(1ULL << lockedNote);
+            else if (lockedNote < 128) activeNotesHi_ &= ~(1ULL << (lockedNote - 64));
+            continue;
+        }
+
         const uint8_t* raw = msg.getRawData();
         const int sz = msg.getRawDataSize();
         if (sz > 0) {
             board_->sendMidiMessage(raw, size_t(sz));
-            // Track active MIDI keys for live keyboard highlighting
-            if (msg.isNoteOn()) {
-                int n = msg.getNoteNumber();
-                if (n >= 0 && n < 64) activeNotesLo_ |= (1ULL << n);
-                else if (n >= 64 && n < 128) activeNotesHi_ |= (1ULL << (n - 64));
-            } else if (msg.isNoteOff()) {
-                int n = msg.getNoteNumber();
-                if (n >= 0 && n < 64) activeNotesLo_ &= ~(1ULL << n);
-                else if (n >= 64 && n < 128) activeNotesHi_ &= ~(1ULL << (n - 64));
-            } else if (msg.isAllNotesOff() || msg.isAllSoundOff()) {
+            if (msg.isAllNotesOff() || msg.isAllSoundOff()) {
                 activeNotesLo_ = 0;
                 activeNotesHi_ = 0;
             } else if (msg.isController() && msg.getControllerNumber() == 1) {
                 modWheelUi_ = float(msg.getControllerValue()) / 127.0f;
             } else if (msg.isPitchWheel()) {
                 pitchStickUi_ = float(msg.getPitchWheelValue() - 8192) / 8192.0f;
-            } else if (msg.isProgramChange()) {
-                currentProgram_ = std::clamp(msg.getProgramChangeNumber(), 0, 98);
             }
         }
     }
-    if (cursor < numSamples) {
+    if (cursor < numSamples)
         renderSegment(numSamples);
+
+    // Output gain staging + Optional Post-FX Rack (bypassed by default) + Safety Limiter
+    const float gain = outputGainLinear_.load(std::memory_order_relaxed);
+    for (int i = 0; i < numSamples; ++i) {
+        outL[i] *= gain;
+        if (outR != outL) outR[i] *= gain;
     }
 
-    // Apply clean analog output staging & gentle soft-clip safety limiter + update meters & scope
-    const float gain = outputGainLinear_;
+    postFx_.process(outL, outR, numSamples, rtSettingsAudio_.postFx, bpmForFx);
+    safetyLimiter_.process(outL, outR, numSamples);
+
+    auto& standaloneBridge = suite::StandaloneAudioBridge::instance();
+    standaloneBridge.mixMetronomeIfEnabled(outL, outR, numSamples, currentSampleRate_);
+    if (standaloneBridge.isRecordingWav()) {
+        const float* chPtrs[2] = { outL, outR };
+        standaloneBridge.tapAudioBlock(chPtrs, (buffer.getNumChannels() > 1) ? 2 : 1, numSamples);
+    }
+
     float blkPeakL = 0.0f, blkPeakR = 0.0f;
     for (int i = 0; i < numSamples; ++i) {
-        float l = outL[i] * gain;
-        float r = outR ? (outR[i] * gain) : l;
-        // Soft analog saturation above +/- 0.90 so 12-voice chords stay punchy and never harsh-clip
-        auto softLimit = [](float x) -> float {
-            const float ax = std::fabs(x);
-            if (ax <= 0.90f) return x;
-            const float sign = (x >= 0.0f) ? 1.0f : -1.0f;
-            return sign * (0.90f + 0.10f * std::tanh((ax - 0.90f) * 10.0f));
-        };
-        l = softLimit(l);
-        r = softLimit(r);
-        outL[i] = l;
-        if (outR) outR[i] = r;
-
+        const float l = outL[i];
+        const float r = outR[i];
         blkPeakL = std::max(blkPeakL, std::fabs(l));
         blkPeakR = std::max(blkPeakR, std::fabs(r));
-
-        // Decimate slightly into 256-sample oscilloscope ring (every 2nd sample -> ~10.6 ms window @ 48k)
         if ((i & 1) == 0) {
             scopeRingL_[size_t(scopeWritePos_)] = l;
             scopeRingR_[size_t(scopeWritePos_)] = r;
@@ -394,46 +746,39 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
         }
     }
 
+    for (int ch = 2; ch < buffer.getNumChannels(); ++ch)
+        buffer.clear(ch, 0, numSamples);
+
     peakHoldL_ = std::max(blkPeakL, peakHoldL_ * 0.86f);
     peakHoldR_ = std::max(blkPeakR, peakHoldR_ * 0.86f);
 
-    // Emit hardware MIDI Out from MC68331 QSM SCI TX (knob CCs, program changes, SysEx)
+    // Emit hardware MIDI Out (including multi-block SysEx & realtime!) via zero-allocation MidiOutFramer
     midiMessages.clear();
     uint8_t txByte = 0;
-    std::vector<uint8_t> outMsg;
     while (board_->popMidiOutByte(txByte)) {
-        outMsg.push_back(txByte);
-    }
-    // Parse complete 2/3-byte channel messages back to host DAW if needed
-    size_t idx = 0;
-    while (idx < outMsg.size()) {
-        uint8_t st = outMsg[idx];
-        if ((st & 0x80u) == 0) { idx++; continue; }
-        uint8_t hi = st & 0xF0u;
-        if ((hi == 0xC0u || hi == 0xD0u) && idx + 1 < outMsg.size()) {
-            midiMessages.addEvent(juce::MidiMessage(st, outMsg[idx + 1]), 0);
-            idx += 2;
-        } else if ((hi == 0x80u || hi == 0x90u || hi == 0xA0u || hi == 0xB0u || hi == 0xE0u) && idx + 2 < outMsg.size()) {
-            midiMessages.addEvent(juce::MidiMessage(st, outMsg[idx + 1], outMsg[idx + 2]), 0);
-            idx += 3;
-        } else {
-            idx++;
-        }
+        midiOutFramer_.pushByteToMidiBuffer(txByte, 0, midiMessages);
     }
 
-    updateUiSnapshotLocked();
+    const double elapsedMs = std::max(0.0, juce::Time::getMillisecondCounterHiRes() - blockStartMs);
+    const double budgetMs = (double(numSamples) * 1000.0) / std::max(8000.0, currentSampleRate_);
+    const float cpuNow = float(std::clamp((elapsedMs / std::max(0.05, budgetMs)) * 100.0, 0.0, 100.0));
+    cpuLoadPct_.store(cpuLoadPct_.load(std::memory_order_relaxed) * 0.85f + cpuNow * 0.15f, std::memory_order_relaxed);
+
+    publishUiSnapshot();
 }
 
-void OpenAmNl1Processor::updateUiSnapshotLocked() {
-    UiSnapshot s;
+void OpenAmNl1Processor::publishUiSnapshot() noexcept {
+    auto& s = snapTripleBuf_.writeSlot();
     s.romLoaded = board_ && board_->hasRom();
     s.expansion12Voice = board_ ? board_->isExpansion12Voice() : true;
     s.detectedVoices = s.romLoaded ? board_->getDetectedVoices() : 0;
-    s.romLabel = romLabel_;
+
     if (s.romLoaded) {
         s.displayRaw[0] = board_->getDisplayDigitRaw(0);
         s.displayRaw[1] = board_->getDisplayDigitRaw(1);
-        s.displayText = board_->getDisplayText();
+        const auto dtxt = board_->getDisplayText();
+        std::memset(s.displayText, 0, sizeof(s.displayText));
+        std::memcpy(s.displayText, dtxt.data(), std::min(dtxt.size(), sizeof(s.displayText) - 1));
         uint64_t lm = 0;
         for (int i = 0; i < 49; ++i) {
             if (board_->getLogicalLed(i)) lm |= (1ULL << i);
@@ -442,190 +787,239 @@ void OpenAmNl1Processor::updateUiSnapshotLocked() {
         s.dspInstructions = board_->dsp(0).getTotalInstructions()
                           + board_->dsp(1).getTotalInstructions()
                           + board_->dsp(2).getTotalInstructions();
+    } else {
+        s.displayRaw[0] = 0;
+        s.displayRaw[1] = 0;
+        std::memcpy(s.displayText, "  ", 3);
+        s.ledMask = 0;
+        s.dspInstructions = 0;
     }
+
     s.buttonMask = board_ ? board_->getButtonMask() : 0u;
+    uiButtonMaskShadow_.store(s.buttonMask, std::memory_order_relaxed);
     s.activeNotesLo = activeNotesLo_;
     s.activeNotesHi = activeNotesHi_;
     s.peakL = peakHoldL_;
     s.peakR = peakHoldR_;
     s.pitchStick = pitchStickUi_;
     s.modWheel = modWheelUi_;
+    s.limiterGrDb = safetyLimiter_.gainReductionDb();
+    s.clipped = safetyLimiter_.clipped();
+    s.cpuLoadPct = cpuLoadPct_.load(std::memory_order_relaxed);
 
-    // Unwrap oscilloscope ring buffer with zero-crossing trigger for rock-steady waveform display!
     int trig = scopeWritePos_;
     for (int k = 1; k < kScopeSize / 2; ++k) {
-        int i0 = (scopeWritePos_ + k - 1) & (kScopeSize - 1);
-        int i1 = (scopeWritePos_ + k) & (kScopeSize - 1);
+        const int i0 = (scopeWritePos_ + k - 1) & (kScopeSize - 1);
+        const int i1 = (scopeWritePos_ + k) & (kScopeSize - 1);
         if (scopeRingL_[size_t(i0)] <= 0.0f && scopeRingL_[size_t(i1)] > 0.0f) {
             trig = i1;
             break;
         }
     }
     for (int k = 0; k < kScopeSize; ++k) {
-        int pos = (trig + k) & (kScopeSize - 1);
+        const int pos = (trig + k) & (kScopeSize - 1);
         s.scopeL[size_t(k)] = scopeRingL_[size_t(pos)];
         s.scopeR[size_t(k)] = scopeRingR_[size_t(pos)];
     }
 
-    const juce::SpinLock::ScopedLockType sl(snapLock_);
-    snapshot_ = s;
+    snapTripleBuf_.publish();
 }
 
 OpenAmNl1Processor::UiSnapshot OpenAmNl1Processor::getUiSnapshot() const {
-    const juce::SpinLock::ScopedLockType sl(snapLock_);
-    return snapshot_;
+    const auto pod = snapTripleBuf_.copyLatest();
+    UiSnapshot out;
+    out.romLoaded = pod.romLoaded;
+    out.expansion12Voice = pod.expansion12Voice;
+    out.detectedVoices = pod.detectedVoices;
+    out.displayRaw[0] = pod.displayRaw[0];
+    out.displayRaw[1] = pod.displayRaw[1];
+    out.displayText = std::string(pod.displayText);
+    out.ledMask = pod.ledMask;
+    out.buttonMask = uiShadowDirty_.load(std::memory_order_acquire)
+                         ? uiButtonMaskShadow_.load(std::memory_order_relaxed)
+                         : pod.buttonMask;
+    out.activeNotesLo = uiShadowDirty_.load(std::memory_order_acquire)
+                            ? uiActiveNotesLoShadow_.load(std::memory_order_relaxed)
+                            : pod.activeNotesLo;
+    out.activeNotesHi = uiShadowDirty_.load(std::memory_order_acquire)
+                            ? uiActiveNotesHiShadow_.load(std::memory_order_relaxed)
+                            : pod.activeNotesHi;
+    out.peakL = pod.peakL;
+    out.peakR = pod.peakR;
+    out.pitchStick = uiShadowDirty_.load(std::memory_order_acquire)
+                         ? uiPitchStickShadow_.load(std::memory_order_relaxed)
+                         : pod.pitchStick;
+    out.modWheel = uiShadowDirty_.load(std::memory_order_acquire)
+                       ? uiModWheelShadow_.load(std::memory_order_relaxed)
+                       : pod.modWheel;
+    out.scopeL = pod.scopeL;
+    out.scopeR = pod.scopeR;
+    out.dspInstructions = pod.dspInstructions;
+    out.limiterGrDb = pod.limiterGrDb;
+    out.clipped = pod.clipped;
+    out.cpuLoadPct = pod.cpuLoadPct;
+    {
+        std::lock_guard<std::mutex> ml(metaMutex_);
+        out.romLabel = romLabel_;
+        out.romSha256 = romSha256_;
+        out.romCrc32 = romCrc32Hex_;
+    }
+    return out;
 }
 
 void OpenAmNl1Processor::uiPressButton(int bitIndex, bool pressed) {
-    const juce::ScopedLock sl(boardLock_);
-    if (!board_) return;
-    // Cancel any pending tap release for this bit so manual press/latch wins cleanly
-    activeTaps_.erase(
-        std::remove_if(activeTaps_.begin(), activeTaps_.end(),
-                       [bitIndex](const TapTimer& t) { return t.bit == bitIndex; }),
-        activeTaps_.end());
-    board_->setButton(bitIndex, pressed);
-    updateUiSnapshotLocked();
+    if (bitIndex < 0 || bitIndex >= 32) return;
+    if (pressed)
+        uiButtonMaskShadow_.fetch_or(1u << bitIndex, std::memory_order_relaxed);
+    else
+        uiButtonMaskShadow_.fetch_and(~(1u << bitIndex), std::memory_order_relaxed);
+    uiShadowDirty_.store(true, std::memory_order_release);
+    uiCmdQueue_.push({ HwCmdKind::PressButton, bitIndex, pressed ? 1 : 0, 0.0f });
 }
 
-int OpenAmNl1Processor::nextTapExpirySampleLocked(int maxSamples) const {
+int OpenAmNl1Processor::nextTapExpirySampleLocked(int maxSamples) const noexcept {
     int step = maxSamples;
-    for (const auto& t : activeTaps_) {
-        step = std::min(step, std::max(1, t.samplesLeft));
-    }
+    for (int i = 0; i < activeTapCount_; ++i)
+        step = std::min(step, std::max(1, activeTaps_[size_t(i)].samplesLeft));
     return step;
 }
 
-bool OpenAmNl1Processor::advanceTapsLocked(int samples) {
-    if (samples <= 0 || activeTaps_.empty()) return false;
+bool OpenAmNl1Processor::advanceTapsLocked(int samples) noexcept {
+    if (samples <= 0 || activeTapCount_ <= 0) return false;
     bool expired = false;
-    for (auto it = activeTaps_.begin(); it != activeTaps_.end();) {
-        it->samplesLeft -= samples;
-        if (it->samplesLeft <= 0) {
-            if (board_) board_->setButton(it->bit, false);
-            it = activeTaps_.erase(it);
+    for (int i = 0; i < activeTapCount_; ) {
+        activeTaps_[size_t(i)].samplesLeft -= samples;
+        if (activeTaps_[size_t(i)].samplesLeft <= 0) {
+            const int bit = activeTaps_[size_t(i)].bit;
+            if (board_) board_->setButton(bit, false);
+            uiButtonMaskShadow_.fetch_and(~(1u << bit), std::memory_order_relaxed);
+            activeTaps_[size_t(i)] = activeTaps_[size_t(--activeTapCount_)];
             expired = true;
             continue;
         }
-        ++it;
+        ++i;
     }
     return expired;
 }
 
 void OpenAmNl1Processor::uiTapButton(int bitIndex, int holdMs) {
-    const juce::ScopedLock sl(boardLock_);
-    if (!board_) return;
-    board_->setButton(bitIndex, true);
-    const double holdSec = double(std::clamp(holdMs, 10, 500)) * 0.001;
-    const int holdSamples = std::max(1, int(std::lround(currentSampleRate_ * holdSec)));
-    for (auto& t : activeTaps_) {
-        if (t.bit == bitIndex) {
-            t.samplesLeft = holdSamples;
-            updateUiSnapshotLocked();
-            return;
-        }
-    }
-    activeTaps_.push_back({ bitIndex, holdSamples });
-    updateUiSnapshotLocked();
+    if (bitIndex < 0 || bitIndex >= 32) return;
+    uiButtonMaskShadow_.fetch_or(1u << bitIndex, std::memory_order_relaxed);
+    uiShadowDirty_.store(true, std::memory_order_release);
+    uiCmdQueue_.push({ HwCmdKind::TapButton, bitIndex, std::clamp(holdMs, 10, 500), 0.0f });
 }
 
 void OpenAmNl1Processor::uiSetKnobAdc(int adcChannel, float norm01) {
     auto id = paramIdForAdc(adcChannel);
     if (id.isNotEmpty()) {
         if (auto* p = apvts_.getParameter(id)) {
+            p->beginChangeGesture();
             p->setValueNotifyingHost(std::clamp(norm01, 0.0f, 1.0f));
+            p->endChangeGesture();
             return;
         }
     }
-    const juce::ScopedLock sl(boardLock_);
-    if (board_) board_->setKnobNorm(adcChannel, norm01);
+    uiCmdQueue_.push({ HwCmdKind::SetKnobAdc, adcChannel, 0, std::clamp(norm01, 0.0f, 1.0f) });
 }
 
 void OpenAmNl1Processor::uiSetPitchStick(float normMinus1ToPlus1) {
-    float c = std::clamp(normMinus1ToPlus1, -1.0f, 1.0f);
-    const juce::ScopedLock sl(boardLock_);
-    pitchStickUi_ = c;
-    if (board_) board_->setPitchStick(c);
-    updateUiSnapshotLocked();
+    const float c = std::clamp(normMinus1ToPlus1, -1.0f, 1.0f);
+    uiPitchStickShadow_.store(c, std::memory_order_relaxed);
+    uiShadowDirty_.store(true, std::memory_order_release);
+    uiCmdQueue_.push({ HwCmdKind::SetPitchStick, 0, 0, c });
 }
 
 void OpenAmNl1Processor::uiSetModWheel(float norm01) {
-    float c = std::clamp(norm01, 0.0f, 1.0f);
-    const juce::ScopedLock sl(boardLock_);
-    modWheelUi_ = c;
-    if (board_) board_->setModWheel(c);
-    updateUiSnapshotLocked();
+    const float c = std::clamp(norm01, 0.0f, 1.0f);
+    uiModWheelShadow_.store(c, std::memory_order_relaxed);
+    uiShadowDirty_.store(true, std::memory_order_release);
+    uiCmdQueue_.push({ HwCmdKind::SetModWheel, 0, 0, c });
 }
 
 void OpenAmNl1Processor::uiSetKeybedKey(int key0to48, bool down, uint8_t velocity) {
     if (key0to48 < 0 || key0to48 >= 49) return;
-    const juce::ScopedLock sl(boardLock_);
-    if (board_ && board_->hasRom()) {
-        board_->setKeybedKey(key0to48, down, velocity);
-    }
-    const int midiNote = 36 + key0to48; // C2 = MIDI 36 .. C6 = MIDI 84
+    const int midiNote = 36 + key0to48;
     if (down) {
-        if (midiNote < 64) activeNotesLo_ |= (1ULL << midiNote);
-        else if (midiNote < 128) activeNotesHi_ |= (1ULL << (midiNote - 64));
+        if (midiNote < 64) uiActiveNotesLoShadow_.fetch_or(1ULL << midiNote, std::memory_order_relaxed);
+        else if (midiNote < 128) uiActiveNotesHiShadow_.fetch_or(1ULL << (midiNote - 64), std::memory_order_relaxed);
     } else {
-        if (midiNote < 64) activeNotesLo_ &= ~(1ULL << midiNote);
-        else if (midiNote < 128) activeNotesHi_ &= ~(1ULL << (midiNote - 64));
+        if (midiNote < 64) uiActiveNotesLoShadow_.fetch_and(~(1ULL << midiNote), std::memory_order_relaxed);
+        else if (midiNote < 128) uiActiveNotesHiShadow_.fetch_and(~(1ULL << (midiNote - 64)), std::memory_order_relaxed);
     }
-    updateUiSnapshotLocked();
+    uiShadowDirty_.store(true, std::memory_order_release);
+    uiCmdQueue_.push({ HwCmdKind::SetKeybedKey, key0to48, down ? std::max<int>(1, velocity) : 0, 0.0f });
 }
 
 void OpenAmNl1Processor::uiSendMidiNote(int midiNote, bool down, uint8_t velocity) {
-    const juce::ScopedLock sl(boardLock_);
-    if (!board_ || !board_->hasRom()) return;
+    const int n = std::clamp(midiNote, 0, 127);
     if (down) {
-        board_->sendMidiNoteOn(0, uint8_t(midiNote & 0x7F), velocity);
-        if (midiNote >= 0 && midiNote < 64) activeNotesLo_ |= (1ULL << midiNote);
-        else if (midiNote >= 64 && midiNote < 128) activeNotesHi_ |= (1ULL << (midiNote - 64));
+        if (n < 64) uiActiveNotesLoShadow_.fetch_or(1ULL << n, std::memory_order_relaxed);
+        else uiActiveNotesHiShadow_.fetch_or(1ULL << (n - 64), std::memory_order_relaxed);
     } else {
-        board_->sendMidiNoteOff(0, uint8_t(midiNote & 0x7F), 0);
-        if (midiNote >= 0 && midiNote < 64) activeNotesLo_ &= ~(1ULL << midiNote);
-        else if (midiNote >= 64 && midiNote < 128) activeNotesHi_ &= ~(1ULL << (midiNote - 64));
+        if (n < 64) uiActiveNotesLoShadow_.fetch_and(~(1ULL << n), std::memory_order_relaxed);
+        else uiActiveNotesHiShadow_.fetch_and(~(1ULL << (n - 64)), std::memory_order_relaxed);
     }
-    updateUiSnapshotLocked();
+    uiShadowDirty_.store(true, std::memory_order_release);
+    uiCmdQueue_.push({ HwCmdKind::SendMidiNote, n, down ? std::max<int>(1, velocity) : 0, 0.0f });
 }
 
 void OpenAmNl1Processor::uiSetExpansion12Voice(bool enable12v) {
-    const juce::ScopedLock sl(boardLock_);
-    if (!board_) return;
-    if (board_->isExpansion12Voice() == enable12v) return;
-    board_->setExpansion12Voice(enable12v);
-    if (board_->hasRom()) {
-        activeTaps_.clear();
-        board_->setButtonMask(0);
-        pushAllParametersToBoardLocked();
-        board_->fastBoot();
+    boardSwapBusy_.store(true, std::memory_order_release);
+    {
+        const juce::ScopedLock sl(boardLock_);
+        if (board_ && board_->isExpansion12Voice() != enable12v) {
+            board_->setExpansion12Voice(enable12v);
+            if (board_->hasRom()) {
+                uiCmdQueue_.clear();
+                activeTapCount_ = 0;
+                uiButtonMaskShadow_.store(0u, std::memory_order_release);
+                board_->setButtonMask(0);
+                board_->fastBoot();
+                pushAllParametersToBoardLocked();
+            }
+            publishUiSnapshot();
+        }
     }
-    updateUiSnapshotLocked();
+    boardSwapBusy_.store(false, std::memory_order_release);
+    lastSession_.markDirty();
 }
 
 void OpenAmNl1Processor::uiHardReset(bool authenticColdBoot) {
-    const juce::ScopedLock sl(boardLock_);
-    if (!board_) return;
-    activeTaps_.clear();
-    board_->setButtonMask(0);
-    if (!board_->hasRom()) {
-        updateUiSnapshotLocked();
-        return;
+    boardSwapBusy_.store(true, std::memory_order_release);
+    {
+        const juce::ScopedLock sl(boardLock_);
+        if (board_) {
+            uiCmdQueue_.clear();
+            activeTapCount_ = 0;
+            uiButtonMaskShadow_.store(0u, std::memory_order_release);
+            board_->setButtonMask(0);
+            if (board_->hasRom()) {
+                board_->reset();
+                if (!authenticColdBoot)
+                    board_->fastBoot();
+                pushAllParametersToBoardLocked();
+            }
+            publishUiSnapshot();
+        }
     }
-    board_->reset();
-    pushAllParametersToBoardLocked();
-    if (!authenticColdBoot) {
-        board_->fastBoot();
-    }
-    updateUiSnapshotLocked();
+    boardSwapBusy_.store(false, std::memory_order_release);
 }
 
 void OpenAmNl1Processor::uiSelectProgram(int program0to98) {
-    int p = std::clamp(program0to98, 0, 98);
-    currentProgram_ = p;
-    const juce::ScopedLock sl(boardLock_);
-    if (!board_ || !board_->hasRom()) return;
-    board_->sendMidiProgramChange(0, uint8_t(p));
+    const int p = std::clamp(program0to98, 0, 98);
+    currentProgram_.store(p, std::memory_order_relaxed);
+    midiCc_.clearPerformance();
+    uiCmdQueue_.push({ HwCmdKind::SelectProgram, p, 0, 0.0f });
+    savedEditBlob_ = captureKnobStateBlob();
+    updateHostDisplay(ChangeDetails().withProgramChanged(true).withNonParameterStateChanged(true));
+    lastSession_.markDirty();
+}
+
+void OpenAmNl1Processor::sendPanic() {
+    uiActiveNotesLoShadow_.store(0, std::memory_order_relaxed);
+    uiActiveNotesHiShadow_.store(0, std::memory_order_relaxed);
+    uiShadowDirty_.store(true, std::memory_order_release);
+    uiCmdQueue_.push({ HwCmdKind::Panic, 0, 0, 0.0f });
 }
 
 void OpenAmNl1Processor::setCurrentProgram(int index) {
@@ -633,45 +1027,131 @@ void OpenAmNl1Processor::setCurrentProgram(int index) {
 }
 
 const juce::String OpenAmNl1Processor::getProgramName(int index) {
-    int p = std::clamp(index, 0, 98) + 1;
+    const int p = std::clamp(index, 0, 98) + 1;
     if (p <= 40) return "User " + juce::String(p).paddedLeft('0', 2);
     return "ROM " + juce::String(p).paddedLeft('0', 2);
 }
 
+// Phase 0 FIXED: Clean parent ValueTree separating non-parameter hardware metadata from APVTS,
+// persisting live unsaved edit-buffer ADC values, and preserving backward-compatible loading of legacy blobs.
 void OpenAmNl1Processor::getStateInformation(juce::MemoryBlock& destData) {
-    auto state = apvts_.copyState();
+    juce::ValueTree root("OpenAMNL1State");
+    root.setProperty("version", 2, nullptr);
+
+    auto apvtsState = apvts_.copyState();
+    midiCc_.writeState(apvtsState);
+    root.appendChild(apvtsState, nullptr);
+
+    juce::ValueTree hwNode("HardwareState");
     {
         const juce::ScopedLock sl(boardLock_);
         if (board_) {
             const auto& ee = board_->eeprom().data();
-            state.setProperty("eeprom24c16", juce::Base64::toBase64(ee.data(), ee.size()), nullptr);
-            state.setProperty("expansion12v_hw", board_->isExpansion12Voice(), nullptr);
-            state.setProperty("romPath", romPath_, nullptr);
-            state.setProperty("program", currentProgram_, nullptr);
+            hwNode.setProperty("eeprom24c16", juce::Base64::toBase64(ee.data(), ee.size()), nullptr);
+            hwNode.setProperty("expansion12v_hw", board_->isExpansion12Voice(), nullptr);
+            hwNode.setProperty("program", currentProgram_.load(std::memory_order_relaxed), nullptr);
+            // Persist exact live unsaved hardware ADC edit-buffer values (all 29 channels)
+            std::array<uint8_t, nl1::NordLead1Board::ADC_COUNT> adcSnap{};
+            for (int ch = 0; ch < nl1::NordLead1Board::ADC_COUNT; ++ch)
+                adcSnap[size_t(ch)] = board_->getAdcChannel(ch);
+            hwNode.setProperty("liveAdcB64", juce::Base64::toBase64(adcSnap.data(), adcSnap.size()), nullptr);
         }
     }
-    std::unique_ptr<juce::XmlElement> xml(state.createXml());
-    copyXmlToBinary(*xml, destData);
+    {
+        std::lock_guard<std::mutex> ml(metaMutex_);
+        hwNode.setProperty("romPath", romPath_, nullptr);
+    }
+    root.appendChild(hwNode, nullptr);
+
+    if (auto xml = root.createXml()) {
+        {
+            std::lock_guard<std::mutex> sl(settingsMutex_);
+            if (auto extXml = extSettings_.toXml())
+                xml->addChildElement(extXml.release());
+        }
+        if (auto abXml = abSlots_.toXml())
+            xml->addChildElement(abXml.release());
+        copyXmlToBinary(*xml, destData);
+    }
 }
 
 void OpenAmNl1Processor::setStateInformation(const void* data, int sizeInBytes) {
+    if (lastSession_.shouldIgnoreIncomingState())
+        return;
+
     std::unique_ptr<juce::XmlElement> xml(getXmlFromBinary(data, sizeInBytes));
-    if (!xml || !xml->hasTagName(apvts_.state.getType())) return;
-    auto tree = juce::ValueTree::fromXml(*xml);
-    if (!tree.isValid()) return;
+    if (!xml) return;
 
-    apvts_.replaceState(tree);
+    auto suppressDirty = lastSession_.suppressMarkingDirty();
 
-    juce::String savedRom = tree.getProperty("romPath", "").toString();
-    bool exp12 = bool(tree.getProperty("expansion12v_hw", true));
-    juce::String eeB64 = tree.getProperty("eeprom24c16", "").toString();
-    int prog = int(tree.getProperty("program", 0));
+    if (auto* extXml = xml->getChildByName("OpenAMExtendedSettings")) {
+        auto ext = getExtendedSettings();
+        ext.fromXml(extXml);
+        applyExtendedSettings(ext, false);
+        xml->removeChildElement(extXml, true);
+    }
+    if (auto* abXml = xml->getChildByName("OpenAMAbCompare")) {
+        abSlots_.fromXml(abXml);
+        xml->removeChildElement(abXml, true);
+    }
 
+    juce::ValueTree apvtsTree;
+    juce::String savedRom;
+    bool exp12 = true;
+    juce::String eeB64;
+    juce::String liveAdcB64;
+    int prog = 0;
+
+    if (xml->hasTagName("OpenAMNL1State")) {
+        auto root = juce::ValueTree::fromXml(*xml);
+        if (!root.isValid()) return;
+        apvtsTree = root.getChildWithName(apvts_.state.getType());
+        if (auto hwNode = root.getChildWithName("HardwareState"); hwNode.isValid()) {
+            savedRom = hwNode.getProperty("romPath", "").toString();
+            exp12 = bool(hwNode.getProperty("expansion12v_hw", true));
+            eeB64 = hwNode.getProperty("eeprom24c16", "").toString();
+            liveAdcB64 = hwNode.getProperty("liveAdcB64", "").toString();
+            prog = std::clamp(int(hwNode.getProperty("program", 0)), 0, 98);
+        }
+    } else if (xml->hasTagName(apvts_.state.getType())) {
+        // Legacy v1 state blob backward compatibility
+        apvtsTree = juce::ValueTree::fromXml(*xml);
+        savedRom = apvtsTree.getProperty("romPath", "").toString();
+        exp12 = bool(apvtsTree.getProperty("expansion12v_hw", true));
+        eeB64 = apvtsTree.getProperty("eeprom24c16", "").toString();
+        prog = std::clamp(int(apvtsTree.getProperty("program", 0)), 0, 98);
+        apvtsTree.removeProperty("romPath", nullptr);
+        apvtsTree.removeProperty("expansion12v_hw", nullptr);
+        apvtsTree.removeProperty("eeprom24c16", nullptr);
+        apvtsTree.removeProperty("program", nullptr);
+    } else {
+        return;
+    }
+
+    if (apvtsTree.isValid()) {
+        midiCc_.restoreState(apvtsTree);
+        if (auto ccNode = apvtsTree.getChildWithName("MidiCcMappings"); ccNode.isValid())
+            apvtsTree.removeChild(ccNode, nullptr);
+        if (auto lockNode = apvtsTree.getChildWithName("LockedParams"); lockNode.isValid())
+            apvtsTree.removeChild(lockNode, nullptr);
+        apvts_.replaceState(apvtsTree);
+    }
+
+    // Load ROM on cold project load WITHOUT early-returning before restoring EEPROM, program & live edit buffer!
+    if (savedRom.isNotEmpty() && (!board_ || !board_->hasRom())) {
+        loadRomFile(juce::File(savedRom));
+    }
+
+    boardSwapBusy_.store(true, std::memory_order_release);
     {
         const juce::ScopedLock sl(boardLock_);
         if (board_) {
-            activeTaps_.clear();
+            uiCmdQueue_.clear();
+            activeTapCount_ = 0;
+            uiButtonMaskShadow_.store(0u, std::memory_order_release);
+            uiShadowDirty_.store(false, std::memory_order_release);
             board_->setButtonMask(0);
+
             if (eeB64.isNotEmpty()) {
                 juce::MemoryOutputStream mos;
                 if (juce::Base64::convertFromBase64(mos, eeB64) && mos.getDataSize() == nl1::I2cEeprom24C16::kSize) {
@@ -679,24 +1159,246 @@ void OpenAmNl1Processor::setStateInformation(const void* data, int sizeInBytes) 
                 }
             }
             board_->setExpansion12Voice(exp12);
+            currentProgram_.store(prog, std::memory_order_relaxed);
+
+            if (board_->hasRom()) {
+                // Phase 0 FIXED ORDER: reset() -> fastBoot() -> Program Change -> settle -> restore live knob/edit overrides!
+                board_->reset();
+                board_->fastBoot();
+                board_->sendMidiProgramChange(0, uint8_t(prog));
+                board_->advanceMs(35.0);
+                pushAllParametersToBoardLocked();
+                if (liveAdcB64.isNotEmpty()) {
+                    juce::MemoryOutputStream amos;
+                    if (juce::Base64::convertFromBase64(amos, liveAdcB64)
+                        && amos.getDataSize() == nl1::NordLead1Board::ADC_COUNT) {
+                        const auto* adc = static_cast<const uint8_t*>(amos.getData());
+                        for (const auto& spec : kKnobParams)
+                            board_->setAdcChannel(spec.adcCh, adc[spec.adcCh]);
+                    }
+                }
+                board_->advanceMs(15.0);
+            }
+            publishUiSnapshot();
         }
     }
+    boardSwapBusy_.store(false, std::memory_order_release);
 
-    if (savedRom.isNotEmpty() && (!board_ || !board_->hasRom())) {
-        if (loadRomFile(juce::File(savedRom))) return;
-    }
+    savedEditBlob_ = captureKnobStateBlob();
+    lastSession_.onExternalStateRestored();
+}
 
-    const juce::ScopedLock sl(boardLock_);
-    if (!board_) return;
-    if (board_->hasRom()) {
-        activeTaps_.clear();
-        board_->setButtonMask(0);
-        pushAllParametersToBoardLocked();
-        board_->reset();
-        board_->fastBoot();
-        board_->sendMidiProgramChange(0, uint8_t(std::clamp(prog, 0, 98)));
+void OpenAmNl1Processor::syncPatchBankManager() {
+    std::vector<suite::BankRecord> banks;
+    suite::BankRecord userBank;
+    userBank.id = "nl1_user_eeprom";
+    userBank.name = "User EEPROM (01-40)";
+    userBank.kind = suite::BankKind::HardwareRom;
+    userBank.readOnly = false;
+    userBank.originalIndex = 0;
+    for (int i = 0; i < 40; ++i) {
+        suite::PatchRecord pr;
+        pr.uri = "nl1_hw::" + juce::String(i);
+        pr.bankId = userBank.id;
+        pr.bankIndex = 0;
+        pr.slotIndex = i;
+        pr.name = getProgramName(i);
+        pr.nativeCategory = "User";
+        pr.stdCategory = "Init/Other";
+        pr.contentHash = uint64_t(i + 1);
+        pr.readOnly = false;
+        userBank.patches.push_back(std::move(pr));
     }
-    updateUiSnapshotLocked();
+    banks.push_back(std::move(userBank));
+
+    suite::BankRecord romBank;
+    romBank.id = "nl1_factory_rom";
+    romBank.name = "Factory ROM (41-99)";
+    romBank.kind = suite::BankKind::HardwareRom;
+    romBank.readOnly = true;
+    romBank.originalIndex = 1;
+    for (int i = 40; i < 99; ++i) {
+        suite::PatchRecord pr;
+        pr.uri = "nl1_hw::" + juce::String(i);
+        pr.bankId = romBank.id;
+        pr.bankIndex = 1;
+        pr.slotIndex = i;
+        pr.name = getProgramName(i);
+        pr.nativeCategory = "ROM";
+        pr.stdCategory = "Init/Other";
+        pr.contentHash = uint64_t(i + 1);
+        pr.readOnly = true;
+        romBank.patches.push_back(std::move(pr));
+    }
+    banks.push_back(std::move(romBank));
+    patchManager_.setBanks(std::move(banks));
+}
+
+juce::String OpenAmNl1Processor::currentPatchUri() const {
+    return "nl1_hw::" + juce::String(currentProgram_.load(std::memory_order_relaxed));
+}
+
+bool OpenAmNl1Processor::isPatchDirty() noexcept {
+    if (savedEditBlob_.getSize() == 0) return false;
+    return captureKnobStateBlob() != savedEditBlob_;
+}
+
+void OpenAmNl1Processor::revertCurrentPatch() {
+    if (savedEditBlob_.getSize() > 0)
+        applyKnobStateBlob(savedEditBlob_);
+    uiSelectProgram(currentProgram_.load(std::memory_order_relaxed));
+}
+
+void OpenAmNl1Processor::mutateCurrentPatch(float amount01, uint32_t seed) {
+    recordUndoSnapshot();
+    suite::PatchBankManager::mutateApvtsParameters(
+        apvts_, amount01,
+        [this](const juce::String& pid) { return midiCc_.isLocked(pid); },
+        [](const juce::String& pid) {
+            return pid == "master_level" || pid == "output_trim" || pid == "expansion_12v";
+        },
+        seed);
+    recordUndoSnapshot("mutate");
+    lastSession_.markDirty();
+}
+
+void OpenAmNl1Processor::copyPatchToClipboard() {
+    clipboardBlob_ = captureKnobStateBlob();
+}
+
+bool OpenAmNl1Processor::pastePatchFromClipboard() {
+    if (clipboardBlob_.getSize() == 0) return false;
+    recordUndoSnapshot();
+    applyKnobStateBlob(clipboardBlob_);
+    recordUndoSnapshot("paste");
+    lastSession_.markDirty();
+    return true;
+}
+
+juce::MemoryBlock OpenAmNl1Processor::captureKnobStateBlob() {
+    auto state = apvts_.copyState();
+    juce::MemoryBlock mb;
+    if (auto xml = state.createXml())
+        copyXmlToBinary(*xml, mb);
+    return mb;
+}
+
+void OpenAmNl1Processor::applyKnobStateBlob(const juce::MemoryBlock& blob) {
+    auto xml = getXmlFromBinary(blob.getData(), int(blob.getSize()));
+    if (!xml || !xml->hasTagName(apvts_.state.getType())) return;
+    auto tree = juce::ValueTree::fromXml(*xml);
+    if (!tree.isValid()) return;
+    apvts_.replaceState(tree);
+    for (const auto& spec : kKnobParams) {
+        if (auto* p = apvts_.getRawParameterValue(spec.id))
+            uiCmdQueue_.push({ HwCmdKind::SetKnobAdc, spec.adcCh, 0, p->load() });
+    }
+}
+
+void OpenAmNl1Processor::recordUndoSnapshot(const juce::String& groupTag) {
+    if (suppressUndo_) return;
+    undoManager_.pushSnapshot(captureKnobStateBlob(), groupTag);
+}
+
+bool OpenAmNl1Processor::performUndo() {
+    juce::MemoryBlock state;
+    if (!undoManager_.undo(state)) return false;
+    suppressUndo_ = true;
+    applyKnobStateBlob(state);
+    suppressUndo_ = false;
+    lastSession_.markDirty();
+    return true;
+}
+
+bool OpenAmNl1Processor::performRedo() {
+    juce::MemoryBlock state;
+    if (!undoManager_.redo(state)) return false;
+    suppressUndo_ = true;
+    applyKnobStateBlob(state);
+    suppressUndo_ = false;
+    lastSession_.markDirty();
+    return true;
+}
+
+void OpenAmNl1Processor::selectAbSlot(int slot) {
+    abSlots_.selectSlot(
+        slot,
+        [this]() { return captureKnobStateBlob(); },
+        [this](const juce::MemoryBlock& b) {
+            suppressUndo_ = true;
+            applyKnobStateBlob(b);
+            suppressUndo_ = false;
+        });
+    lastSession_.markDirty();
+}
+
+void OpenAmNl1Processor::copyActiveAbSlot() {
+    abSlots_.copyActiveToOther([this]() { return captureKnobStateBlob(); });
+    lastSession_.markDirty();
+}
+
+suite::ExtendedSettings OpenAmNl1Processor::getExtendedSettings() const {
+    std::lock_guard<std::mutex> lock(settingsMutex_);
+    return extSettings_;
+}
+
+void OpenAmNl1Processor::applyExtendedSettings(const suite::ExtendedSettings& settings, bool markDirty) {
+    {
+        std::lock_guard<std::mutex> lock(settingsMutex_);
+        extSettings_ = settings;
+        if (extSettings_.rt.zeroLatencyMode
+            && extSettings_.rt.limiterMode == static_cast<int>(suite::SafetyLimiter::Mode::Lookahead)) {
+            extSettings_.rt.limiterMode = static_cast<int>(suite::SafetyLimiter::Mode::Brickwall);
+        }
+    }
+    refreshAudioThreadSettings();
+    if (juce::MessageManager::getInstanceWithoutCreating() != nullptr
+        && juce::MessageManager::getInstance()->isThisTheMessageThread()) {
+        const int wanted = desiredLatencySamples_.load(std::memory_order_acquire);
+        if (wanted != getLatencySamples())
+            setLatencySamples(wanted);
+    }
+    if (markDirty) {
+        updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+        lastSession_.markDirty();
+    }
+}
+
+void OpenAmNl1Processor::refreshAudioThreadSettings() {
+    suite::ExtendedSettings copy;
+    {
+        std::lock_guard<std::mutex> lock(settingsMutex_);
+        copy = extSettings_;
+    }
+    safetyLimiter_.setMode(static_cast<suite::SafetyLimiter::Mode>(copy.rt.limiterMode));
+    safetyLimiter_.setCeilingDb(copy.rt.limiterCeilingDb);
+    safetyLimiter_.setMasterVolumeDb(copy.rt.masterVolumeDb);
+    desiredLatencySamples_.store(safetyLimiter_.latencySamples(), std::memory_order_release);
+    rtSettingsBuf_.publish(copy.rt);
+}
+
+bool OpenAmNl1Processor::saveDefaultPreferences() const {
+    return getExtendedSettings().saveDefaults("OpenAM-NL1");
+}
+
+juce::File OpenAmNl1Processor::renderPreviewWav() {
+    constexpr double sr = 44100.0;
+    constexpr int totalSamples = int(sr * 1.5);
+    juce::AudioBuffer<float> buf(2, totalSamples);
+    buf.clear();
+    {
+        const juce::ScopedLock sl(boardLock_);
+        if (board_ && board_->hasRom()) {
+            nl1::NordLead1Board clone(*board_);
+            clone.setHostSampleRate(sr);
+            clone.sendMidiNoteOn(0, 60, 108);
+            const int hold = int(sr * 0.9);
+            clone.renderAudio(buf.getWritePointer(0), buf.getWritePointer(1), hold);
+            clone.sendMidiNoteOff(0, 60, 0);
+            clone.renderAudio(buf.getWritePointer(0) + hold, buf.getWritePointer(1) + hold, totalSamples - hold);
+        }
+    }
+    return suite::WavDragButton::writeTempWav("OpenAM-NL1_" + getProgramName(currentProgram_.load()), buf, sr);
 }
 
 juce::AudioProcessorEditor* OpenAmNl1Processor::createEditor() {

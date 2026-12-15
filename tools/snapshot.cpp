@@ -383,6 +383,94 @@ int runUiInteractionChecks() {
         }
     }
 
+    // 8. Phase 0/1/2/3 Regression Tests: Cold/Warm State Restore + Live Edit-Buffer Recall +
+    //    Program Index Recall + ROM SHA-256/CRC32 + MidiOutFramer + LastSessionState + ExtendedSettings + Undo/A-B
+    {
+        const auto tmpDir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                .getChildFile("nl1-suite-test-" + juce::String::toHexString(juce::Random::getSystemRandom().nextInt64()));
+        tmpDir.createDirectory();
+        const auto probeRomFile = tmpDir.getChildFile("probe_nl1.rom");
+        probeRomFile.replaceWithData(probeRom.data(), probeRom.size());
+
+        OpenAmNl1Processor p1;
+        p1.prepareToPlay(48000.0, 512);
+        check(p1.loadRomFile(probeRomFile), "Cold ROM file load succeeded");
+        check(p1.getRomSha256().length() == 64 && p1.getRomCrc32Hex().length() == 8, "ROM SHA-256 & CRC32 computed");
+
+        // Tweak program + live knob edit + Lock Param + CC assignment + ExtendedSettings + A/B Compare
+        p1.uiSelectProgram(27);
+        p1.uiSetKnobAdc(nl1::NordLead1Board::ADC_FILT_FREQ, 0.23f);
+        p1.uiSetKnobAdc(nl1::NordLead1Board::ADC_FILT_RES, 0.81f);
+        {
+            juce::AudioBuffer<float> abuf(2, 512);
+            juce::MidiBuffer mb;
+            p1.processBlock(abuf, mb);
+        }
+        p1.midiCc().assignCc("filt_freq", 74);
+        p1.midiCc().setLocked("filt_res", true);
+        auto ext = p1.getExtendedSettings();
+        ext.rt.limiterMode = static_cast<int>(suite::SafetyLimiter::Mode::Lookahead);
+        ext.rt.postFx.enabled = true;
+        ext.rt.postFx.delayOn = true;
+        p1.applyExtendedSettings(ext);
+        p1.prepareToPlay(48000.0, 512);
+        check(p1.getLatencySamples() == suite::SafetyLimiter::kLookaheadSamples, "Lookahead PDC = 64 samples");
+        p1.selectAbSlot(1);
+        p1.uiSetKnobAdc(nl1::NordLead1Board::ADC_FILT_FREQ, 0.67f);
+
+        juce::MemoryBlock stateBlob;
+        p1.getStateInformation(stateBlob);
+
+        // Cold restore into brand-new processor (no ROM pre-loaded!) must restore ROM + program 27 + live edits + A/B + ExtendedSettings!
+        OpenAmNl1Processor pCold;
+        pCold.prepareToPlay(48000.0, 512);
+        pCold.setStateInformation(stateBlob.getData(), int(stateBlob.getSize()));
+        check(pCold.getUiSnapshot().romLoaded, "Cold setStateInformation loads saved ROM without early-return bug");
+        check(pCold.getCurrentProgram() == 27, "Cold setStateInformation restores program index 27");
+        check(std::fabs(pCold.apvts().getRawParameterValue("filt_freq")->load() - 0.67f) < 0.01f,
+              "Cold setStateInformation preserves live unsaved APVTS knob edit");
+        check(std::fabs(pCold.apvts().getRawParameterValue("filt_res")->load() - 0.81f) < 0.01f,
+              "Cold setStateInformation preserves live resonance edit");
+        check(pCold.midiCc().assignment("filt_freq") == 74 && pCold.midiCc().isLocked("filt_res"),
+              "MIDI CC + Lock Param survive state round-trip");
+        check(pCold.abActiveSlot() == 1, "A/B active slot survives state round-trip");
+        pCold.selectAbSlot(0);
+        check(std::fabs(pCold.apvts().getRawParameterValue("filt_freq")->load() - 0.23f) < 0.01f,
+              "A/B Slot A survives state round-trip");
+        check(pCold.getExtendedSettings().rt.postFx.delayOn, "ExtendedSettings Post-FX survives round-trip");
+
+        // SysEx export + LastSessionState persistence
+        const auto syxOut = tmpDir.getChildFile("export.syx");
+        check(pCold.exportCurrentSysex(syxOut) && syxOut.existsAsFile() && syxOut.getSize() > 100,
+              "NL1 SysEx export produces valid .syx dump");
+
+        const auto sessFile = tmpDir.getChildFile("last-session.bin");
+        {
+            OpenAmNl1Processor psA;
+            psA.lastSessionForTesting().enableForTesting(sessFile);
+            psA.uiSelectProgram(14);
+            psA.uiSetKnobAdc(nl1::NordLead1Board::ADC_AMP_REL, 0.77f);
+            psA.lastSessionForTesting().saveNow();
+        }
+        {
+            OpenAmNl1Processor psB;
+            psB.lastSessionForTesting().enableForTesting(sessFile);
+            check(psB.getCurrentProgram() == 14, "LastSessionState recalls program index across restart");
+            check(std::fabs(psB.apvts().getRawParameterValue("amp_rel")->load() - 0.77f) < 0.01f,
+                  "LastSessionState recalls knob edits across restart");
+        }
+
+        // Undo / Redo test
+        pCold.recordUndoSnapshot();
+        pCold.uiSetKnobAdc(nl1::NordLead1Board::ADC_OSC_MIX, 0.91f);
+        pCold.recordUndoSnapshot();
+        check(pCold.performUndo(), "Undo executes cleanly");
+        check(pCold.performRedo() && std::fabs(pCold.apvts().getRawParameterValue("osc_mix")->load() - 0.91f) < 0.01f,
+              "Redo restores edited knob cleanly");
+
+        tmpDir.deleteRecursively();
+    }
+
     std::printf("OpenAMNL1Shot --verify-ui: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;
 }
@@ -485,7 +573,7 @@ int main(int argc, char** argv) {
 
     std::unique_ptr<OpenAmNl1Editor> ed(static_cast<OpenAmNl1Editor*>(proc.createEditor()));
     const int targetW = int(std::lround(float(nl1ui::NordLead1Panel::kLogicalW) * scale));
-    const int targetH = int(std::lround(float(nl1ui::NordLead1Panel::kLogicalH) * scale));
+    const int targetH = ed->totalHeightForScale(scale);
     ed->setSize(targetW, targetH);
     if (useDemo || (forceNoRom && mode4v)) {
         ed->panel().setPreviewSnapshot(snap);
