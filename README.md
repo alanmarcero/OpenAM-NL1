@@ -41,8 +41,8 @@ You can also click **LOAD ROM** in the top bar or drag and drop a `.bin`, `.rom`
 
 ## Front panel and DAW integration
 
-- Powder-coated crimson faceplate with walnut end cheeks, fluted Clavia knobs with radial scales and hover/drag readouts, recessed 2-digit ruby 7-segment display, spring-return wooden Pitch Stick, stone Mod Wheel, and playable 49-key velocity keybed (mouse, DAW MIDI, or QWERTY `Z-M` / `Q-U`).
-- Top utility bar with live oscilloscope, 26-segment stereo peak meters, 1-click **12V Expansion / 4V Stock** switcher, **LOAD ROM**, **LOAD .SYX**, **RESET**, and **75% / 100% / 125%** zoom controls (plus aspect-locked window resizing).
+- Powder-coated Clavia crimson bent-steel chassis with matte-black sculpted end cheeks, folded top rim with rear jack silkscreen, slate-and-gold modular section plates, 8-flute Clavia knobs with calibrated radial scales, hover/drag value HUD, and right-click reset menus, recessed 2-digit ruby 7-segment display, sculpted beechwood Pitch Stick, Swedish granite Stone Mod Wheel, and playable 49-key velocity keybed (mouse, DAW MIDI, or QWERTY `Z-M` / `Q-U`).
+- Integrated obsidian top utility bar with live ruby-phosphor oscilloscope, 26-segment stereo peak meters, 1-click **12V Expansion / 4V Stock** switcher, **LOAD ROM**, **LOAD .SYX**, **RESET**, and **75% / 100% / 125%** zoom controls (plus aspect-locked window resizing).
 - All 25 front-panel pots are DAW-automatable via APVTS, and the full 2 KB `24C16` EEPROM saves and restores inside DAW projects. Drop `.bin`, `.rom`, `.zip`, or `.syx` files directly onto the plugin window.
 
 ## Hardware verification

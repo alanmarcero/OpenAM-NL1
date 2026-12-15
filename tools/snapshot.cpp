@@ -1,16 +1,85 @@
 // Offscreen PNG UI renderer & live hardware host verification for OpenAM-NL1.
-// Boots the real Clavia Nord Lead 1 v2.70 EPROM, selects Program 41 (ROM Factory Patch),
-// plays a rich chord so the live 2-digit 7-segment LED display, multiplexed panel LEDs,
-// oscilloscope, stereo peak meters, and velocity keybed are authentically alive,
-// and saves a crisp high-resolution PNG screenshot!
+// Boots the real Clavia Nord Lead 1 v2.70 EPROM when available; otherwise renders
+// a deterministic Program 41 demonstration snapshot so UI regressions can be
+// verified without redistributing copyrighted firmware.
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
+#include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <memory>
+
+namespace {
+
+OpenAmNl1Processor::UiSnapshot makeDemoProgram41Snapshot() {
+    OpenAmNl1Processor::UiSnapshot s;
+    s.romLoaded = true;
+    s.expansion12Voice = true;
+    s.detectedVoices = 12;
+    s.romLabel = "NL1 v2.70";
+    // 7-segment bitmasks matching NordLead1Board::getDisplayText(): '4' = 0x66, '1' = 0x60
+    s.displayRaw[0] = 0x66;
+    s.displayRaw[1] = 0x60;
+    s.displayText = "41";
+
+    // Authentic Program 41 LED state captured from real v2.70 EPROM:
+    // Slot A (16), Poly (23), Oct 0 (27), Mod Wheel FLT (30),
+    // LFO1 Tri (34) + Dest 1+2 (38), LFO2 Rand (13),
+    // Osc1 Saw (4), Osc2 Saw (7) + KbdTrack (42), Filter LP (44) + KbdTrack (48)
+    const int litLeds[] = { 16, 23, 27, 30, 34, 38, 13, 4, 7, 42, 44, 48 };
+    for (int id : litLeds) {
+        s.ledMask |= (1ULL << id);
+    }
+
+    // Lush C-major-9 chord across C3..E4 (MIDI 48, 55, 59, 62, 64)
+    const int notes[] = { 48, 55, 59, 62, 64 };
+    for (int n : notes) {
+        if (n < 64) {
+            s.activeNotesLo |= (1ULL << n);
+            continue;
+        }
+        s.activeNotesHi |= (1ULL << (n - 64));
+    }
+
+    s.peakL = 0.62f;
+    s.peakR = 0.58f;
+    s.pitchStick = 0.0f;
+    s.modWheel = 0.28f;
+
+    constexpr float kTwoPi = 6.2831853071795864769f;
+    for (int i = 0; i < OpenAmNl1Processor::kScopeSize; ++i) {
+        float t = float(i) / float(OpenAmNl1Processor::kScopeSize - 1);
+        // Band-limited detuned dual-saw polyphonic chord trace
+        float v = 0.42f * std::sin(t * kTwoPi * 3.0f)
+                + 0.24f * std::sin(t * kTwoPi * 6.0f + 0.4f)
+                + 0.16f * std::sin(t * kTwoPi * 9.0f + 1.1f)
+                + 0.09f * std::sin(t * kTwoPi * 4.5f + 0.7f)
+                - 0.06f * std::sin(t * kTwoPi * 12.0f + 0.2f);
+        s.scopeL[size_t(i)] = v;
+        s.scopeR[size_t(i)] = v * 0.94f;
+    }
+    return s;
+}
+
+} // namespace
 
 int main(int argc, char** argv) {
     juce::ScopedJuceInitialiser_GUI gui;
-    juce::String outPath = (argc > 1) ? juce::String(argv[1]) : "docs/screenshots/preview.png";
+    juce::String outPath = "docs/screenshots/preview.png";
+    bool forceNoRom = false;
+    float scale = 1.0f;
+
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--no-rom") == 0) {
+            forceNoRom = true;
+            continue;
+        }
+        if (std::strcmp(argv[i], "--scale") == 0 && i + 1 < argc) {
+            scale = float(std::atof(argv[++i]));
+            continue;
+        }
+        outPath = argv[i];
+    }
 
     OpenAmNl1Processor proc;
     proc.setPlayConfigDetails(0, 2, 48000.0, 512);
@@ -26,26 +95,36 @@ int main(int argc, char** argv) {
         }
     };
 
-    // Select ROM Factory Program 41 (MIDI PC 40) so Display shows [41] & panel LEDs are richly illuminated
     proc.uiSelectProgram(40);
     pumpBlocks(12);
 
-    // Play a lush C-major-9 chord (C3, G3, B3, D4, E4) so oscilloscope & stereo meters & keybed glow!
     juce::MidiBuffer chord;
     const int notes[] = { 48, 55, 59, 62, 64 };
     for (int n : notes) {
         chord.addEvent(juce::MidiMessage::noteOn(1, n, uint8_t(108)), 0);
     }
-    pumpBlocks(24, &chord); // ~256 ms of live 12-voice DSP56002 audio
+    pumpBlocks(24, &chord);
 
     auto snap = proc.getUiSnapshot();
-    std::printf("OpenAMNL1Shot: rom=%d (%s) voices=%d display=[%s] peakL=%.4f peakR=%.4f leds=0x%013llX\n",
-        snap.romLoaded ? 1 : 0, snap.romLabel.toRawUTF8(), snap.detectedVoices,
+    const bool useDemo = (!snap.romLoaded && !forceNoRom);
+    if (useDemo) {
+        snap = makeDemoProgram41Snapshot();
+    }
+
+    std::printf("OpenAMNL1Shot: rom=%d (%s) demo=%d voices=%d display=[%s] peakL=%.4f peakR=%.4f leds=0x%013llX\n",
+        snap.romLoaded ? 1 : 0, snap.romLabel.toRawUTF8(), useDemo ? 1 : 0, snap.detectedVoices,
         snap.displayText.c_str(), snap.peakL, snap.peakR, (unsigned long long)snap.ledMask);
 
     std::unique_ptr<OpenAmNl1Editor> ed(static_cast<OpenAmNl1Editor*>(proc.createEditor()));
-    ed->setSize(nl1ui::NordLead1Panel::kLogicalW, nl1ui::NordLead1Panel::kLogicalH);
-    ed->panel().refreshSnapshot();
+    const int targetW = int(std::lround(float(nl1ui::NordLead1Panel::kLogicalW) * scale));
+    const int targetH = int(std::lround(float(nl1ui::NordLead1Panel::kLogicalH) * scale));
+    ed->setSize(targetW, targetH);
+    if (useDemo) {
+        ed->panel().setPreviewSnapshot(snap);
+    }
+    if (!useDemo) {
+        ed->panel().refreshSnapshot();
+    }
 
     juce::Image img(juce::Image::ARGB, ed->getWidth(), ed->getHeight(), true);
     {

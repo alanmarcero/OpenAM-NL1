@@ -24,7 +24,7 @@ add_library(nl1_core STATIC
     emu/Cpu68331.cpp
     emu/Dsp56002.cpp
     emu/NordLead1Board.cpp)
-target_include_directories(nl1_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(nl1_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/emu)
 if(MSVC)
     target_compile_options(nl1_core PRIVATE /O2 /W3)
 else()
@@ -99,7 +99,7 @@ if(NL1_BUILD_PLUGIN)
         src/ui/NordLead1Panel.cpp)
 
     target_sources(OpenAMNL1 PRIVATE ${NL1_PLUGIN_SOURCES})
-    target_include_directories(OpenAMNL1 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} src)
+    target_include_directories(OpenAMNL1 PRIVATE src)
     target_compile_definitions(OpenAMNL1 PUBLIC
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
@@ -118,7 +118,7 @@ if(NL1_BUILD_PLUGIN)
     if(NL1_SNAPSHOT)
         juce_add_console_app(OpenAMNL1Shot PRODUCT_NAME "OpenAMNL1Shot")
         target_sources(OpenAMNL1Shot PRIVATE tools/snapshot.cpp ${NL1_PLUGIN_SOURCES})
-        target_include_directories(OpenAMNL1Shot PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} src)
+        target_include_directories(OpenAMNL1Shot PRIVATE src)
         target_compile_definitions(OpenAMNL1Shot PRIVATE
             JUCE_WEB_BROWSER=0
             JUCE_USE_CURL=0
