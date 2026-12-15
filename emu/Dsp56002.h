@@ -1,0 +1,237 @@
+#pragma once
+#include <array>
+#include <cstdint>
+#include <vector>
+
+namespace nl1 {
+
+// Motorola DSP56002 24-bit Fixed-Point Digital Signal Processor Emulator
+// Clean-room implementation of the DSP56002 core, 56-bit A/B accumulators with
+// exact fractional MAC/MPY/DIV and hardware limiting, modulo AGU (R0-R7/N0-N7/M0-M7),
+// hardware DO/REP loop stack, parallel X/Y/L/R moves, MOVEM self-modifying P-RAM,
+// HI08 Host Interface (Host Boot Mode 2 + Fast/Long Host Command interrupts),
+// SSI audio interface, and SCI transmitter.
+class Dsp56002 {
+public:
+    static constexpr uint32_t kMemSize = 65536; // 64K x 24-bit X, Y, P address space
+
+    // SR (Status Register) bits: [15:8]=MR, [7:0]=CCR
+    static constexpr uint16_t SR_C  = 0x0001; // Carry
+    static constexpr uint16_t SR_V  = 0x0002; // Overflow
+    static constexpr uint16_t SR_Z  = 0x0004; // Zero
+    static constexpr uint16_t SR_N  = 0x0008; // Negative
+    static constexpr uint16_t SR_U  = 0x0010; // Unnormalized
+    static constexpr uint16_t SR_E  = 0x0020; // Extension
+    static constexpr uint16_t SR_L  = 0x0040; // Limit (sticky)
+    static constexpr uint16_t SR_S  = 0x0080; // Scaling
+    static constexpr uint16_t SR_I0 = 0x0100; // Interrupt mask bit 0
+    static constexpr uint16_t SR_I1 = 0x0200; // Interrupt mask bit 1
+    static constexpr uint16_t SR_S0 = 0x0400; // Scaling mode 0
+    static constexpr uint16_t SR_S1 = 0x0800; // Scaling mode 1
+    static constexpr uint16_t SR_LF = 0x8000; // Loop flag
+
+    Dsp56002();
+    Dsp56002(const Dsp56002& other);
+    Dsp56002& operator=(const Dsp56002& other);
+
+    // Hardware reset into Host Boot Mode 2 (MODA=0, MODB=1)
+    void reset();
+
+    // Host Interface HI08 (MC68331 bus offsets 0..7)
+    uint8_t hostRead(uint8_t reg);
+    void    hostWrite(uint8_t reg, uint8_t val);
+
+    // Execute a single DSP56002 instruction (including servicing pending Host Command).
+    // Returns approximate instruction cycles consumed.
+    int step();
+
+    // Run until either SSI TX is written or maxSteps instructions have executed.
+    // Returns true if an SSI TX sample was emitted.
+    bool runUntilSsiTx(int maxSteps, int32_t& outSample24);
+
+    // SSI interface (for DSP-to-DSP daisy chain and Stereo DAC)
+    void setSsiRx(int32_t sample24);
+    void setSsiTxReady(bool ready = true);
+    bool hasSsiTx() const { return ssiTxWritten_; }
+    int32_t consumeSsiTx();
+
+    // Status & diagnostics
+    bool isRunning() const { return running_; }
+    bool isBootMode() const { return bootMode_; }
+    uint16_t bootWordCount() const { return bootAddr_; }
+    uint16_t getPC() const { return pc_; }
+    uint32_t getUnknownOpCount() const { return unknownOpCount_; }
+    uint32_t getLastUnknownOp() const { return lastUnknownOp_; }
+    uint16_t getLastUnknownPc() const { return lastUnknownPc_; }
+    uint64_t getTotalInstructions() const { return totalInstructions_; }
+    uint64_t getHostCmdCount() const { return hostCmdCount_; }
+
+    // Memory inspection (for tests / PCMCIA / external SRAM backing)
+    uint32_t readX(uint16_t addr) const { return xMem_[addr] & 0xFFFFFFu; }
+    uint32_t readY(uint16_t addr) const { return yMem_[addr] & 0xFFFFFFu; }
+    uint32_t readP(uint16_t addr) const { return pMem_[addr] & 0xFFFFFFu; }
+    void writeX(uint16_t addr, uint32_t v) { xMem_[addr] = v & 0xFFFFFFu; }
+    void writeY(uint16_t addr, uint32_t v) { yMem_[addr] = v & 0xFFFFFFu; }
+    void writeP(uint16_t addr, uint32_t v) {
+        uint32_t w = v & 0xFFFFFFu;
+        pMem_[addr] = w;
+        if (addr < 512u) decodeSlot(addr, w);
+    }
+
+    // Public registers for unit testing & inspection
+    int64_t a_ = 0; // 56-bit signed accumulator A
+    int64_t b_ = 0; // 56-bit signed accumulator B
+    uint32_t x0_ = 0, x1_ = 0, y0_ = 0, y1_ = 0;
+    uint16_t r_[8]{};
+    uint16_t n_[8]{};
+    uint16_t m_[8]{};
+    uint16_t mMask_[8]{};
+    int32_t  mSize_[8]{};
+    uint16_t pc_ = 0;
+    uint16_t sr_ = 0x0300;
+    uint8_t  omr_ = 0x02;
+    uint16_t la_ = 0;
+    uint16_t lc_ = 0;
+    uint8_t  sp_ = 0;
+    uint16_t ssh_[16]{};
+    uint16_t ssl_[16]{};
+
+private:
+    std::vector<uint32_t> pMem_;
+    std::vector<uint32_t> xMem_;
+    std::vector<uint32_t> yMem_;
+    uint32_t* pPtr_ = nullptr;
+    uint32_t* xPtr_ = nullptr;
+    uint32_t* yPtr_ = nullptr;
+
+    // Pre-decoded 512-word internal P-RAM fast-path cache (invalidated on any P-RAM write)
+    enum OpKind : uint8_t {
+        OP_GENERIC = 0,
+        OP_NOP,
+        OP_ALU_ONLY,
+        OP_MOVE_REG,
+        OP_MOVE_IMM8,
+        OP_SINGLE_X,
+        OP_SINGLE_Y,
+        OP_DUAL_XY,
+        OP_MOVE_XR,
+        OP_MOVE_RY,
+        OP_TCC
+    };
+    struct DecodedOp {
+        uint32_t raw = 0;
+        OpKind   kind = OP_NOP;
+        uint8_t  alu = 0;
+        uint8_t  f0 = 0;
+        uint8_t  f1 = 0;
+        uint8_t  f2 = 0;
+        uint8_t  f3 = 0;
+        uint8_t  f4 = 0;
+        uint8_t  f5 = 0;
+        uint8_t  f6 = 0;
+    };
+    DecodedOp dec_[512]{};
+    void decodeSlot(uint16_t addr, uint32_t op);
+    inline void execAluFast(uint8_t aluByte, int64_t& outVal, bool& hasDst, bool& dstIsB);
+    void execAluSlow(uint8_t aluByte, int64_t& outVal, bool& hasDst, bool& dstIsB);
+
+    // Host Interface HI08 registers
+    uint8_t icr_ = 0;
+    uint8_t cvr_ = 0x12; // Reset default HV=$12, HC=0
+    uint8_t ivr_ = 0x0F;
+    uint8_t txH_ = 0, txM_ = 0, txL_ = 0;
+    uint32_t hrx_ = 0;
+    uint32_t htx_ = 0;
+    bool hrdf_ = false; // Host Receive Data Full (host -> DSP)
+    bool htde_ = true;  // Host Transmit Data Empty (DSP -> host)
+    bool rxdf_ = false; // Receive Data Full (DSP -> host readable by host)
+    bool txde_ = true;  // Transmit Data Empty (host -> DSP writable by host)
+    uint32_t hcr_ = 0;  // DSP X:$FFE8 Host Control Register
+
+    // Host Boot Mode 2 state
+    bool bootMode_ = true;
+    bool running_ = false;
+    uint16_t bootAddr_ = 0;
+
+    // SSI / SCI / Peripheral registers
+    uint32_t pbc_ = 0;
+    uint32_t pcc_ = 0;
+    uint32_t pcddr_ = 0;
+    uint32_t pcd_ = 0;
+    uint32_t ssiCra_ = 0;
+    uint32_t ssiCrb_ = 0;
+    uint32_t sciScr_ = 0;
+    uint32_t sciSccr_ = 0;
+    uint32_t sciStx_ = 0;
+    uint32_t pctl_ = 0;
+    uint32_t bcr_ = 0;
+    uint32_t ipr_ = 0;
+
+    int32_t ssiRxData_ = 0;
+    int32_t ssiTxData_ = 0;
+    bool ssiRxFull_ = false;
+    bool ssiTxEmpty_ = true;
+    bool ssiTxWritten_ = false;
+
+    // REP state
+    bool repActive_ = false;
+    uint16_t repCount_ = 0;
+    uint16_t repPc_ = 0;
+
+    // Diagnostics
+    uint64_t totalInstructions_ = 0;
+    uint64_t hostCmdCount_ = 0;
+    uint32_t unknownOpCount_ = 0;
+    uint32_t lastUnknownOp_ = 0;
+    uint16_t lastUnknownPc_ = 0;
+
+    // Helpers
+    static inline int64_t sext56(int64_t v) { return (v << 8) >> 8; }
+    static inline int32_t sext24(uint32_t v) {
+        return (v & 0x800000u) ? int32_t(v | 0xFF000000u) : int32_t(v & 0xFFFFFFu);
+    }
+    static inline int32_t sext16(uint16_t v) { return int32_t(int16_t(v)); }
+
+    inline uint32_t readAccum24Limited(int64_t acc);
+    inline void writeAccum24(int64_t& acc, uint32_t v);
+    inline void updateFlags(int64_t res, bool carry, bool ovf);
+    inline void updateFlagsBasic(int64_t res);
+    bool testCond(uint8_t cc) const;
+
+    void stackPush(uint16_t h, uint16_t l);
+    void stackPop(uint16_t& h, uint16_t& l);
+
+    // AGU address calculation & modulo update
+    void setM(uint8_t r, uint16_t val);
+    inline uint16_t evalEA(uint8_t mmrrr, bool& usedExt, uint32_t& immVal);
+    inline uint16_t evalDualEA(uint8_t mm, uint8_t r);
+    inline void updateR(uint8_t r, int32_t delta);
+
+    // Register & peripheral access
+    inline uint32_t readReg6(uint8_t reg);
+    inline void     writeReg6(uint8_t reg, uint32_t v);
+    uint32_t readPeriphX(uint16_t addr);
+    void     writePeriphX(uint16_t addr, uint32_t v);
+    inline uint32_t readMemX(uint16_t addr) {
+        if (addr >= 0xFFC0u) return readPeriphX(addr);
+        return xPtr_[addr];
+    }
+    inline void writeMemX(uint16_t addr, uint32_t v) {
+        if (addr >= 0xFFC0u) { writePeriphX(addr, v); return; }
+        xPtr_[addr] = v & 0xFFFFFFu;
+    }
+    inline uint32_t readMemY(uint16_t addr) {
+        return yPtr_[addr];
+    }
+    inline void writeMemY(uint16_t addr, uint32_t v) {
+        yPtr_[addr] = v & 0xFFFFFFu;
+    }
+
+    // Instruction execution
+    void serviceHostCommand();
+    inline void execInstruction(uint32_t op, bool inFastInt);
+    inline void execAlu(uint8_t aluByte, int64_t& outVal, bool& hasDst, bool& dstIsB);
+    inline void execParallelMove(uint32_t op, bool& writeA, int64_t& valA, bool& writeB, int64_t& valB);
+};
+
+} // namespace nl1

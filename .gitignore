@@ -1,0 +1,29 @@
+# Build outputs
+build/
+build-*/
+out/
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.exe
+*.dll
+*.vst3/
+
+# Proprietary ROMs & user banks (NEVER commit copyrighted firmware!)
+roms/
+*.bin
+*.rom
+*.eprom
+*.syx
+*.mid
+
+# Scratch / IDE
+.vs/
+.vscode/
+.idea/
+*.user
+.DS_Store
+Thumbs.db
