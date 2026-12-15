@@ -102,7 +102,7 @@ public:
 
     // Live Hardware Front-Panel Interaction (called from UI thread)
     void uiPressButton(int bitIndex, bool pressed);
-    void uiTapButton(int bitIndex);
+    void uiTapButton(int bitIndex, int holdMs = 45);
     void uiSetKnobAdc(int adcChannel, float norm01);
     void uiSetPitchStick(float normMinus1ToPlus1);
     void uiSetModWheel(float norm01);
@@ -115,7 +115,7 @@ public:
     UiSnapshot getUiSnapshot() const;
     juce::AudioProcessorValueTreeState& apvts() { return apvts_; }
 
-    // Parameter IDs for the 25 front-panel knobs + Output Trim
+    // Parameter IDs for the 26 front-panel knobs + Output Trim
     static juce::String paramIdForAdc(int adcCh);
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 

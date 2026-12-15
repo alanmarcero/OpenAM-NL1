@@ -36,6 +36,7 @@ public:
     juce::Rectangle<float> pitchTroughRect() const;
     juce::Rectangle<float> modWheelSlotRect() const;
     juce::Rectangle<float> utilButtonBounds(const juce::String& id) const;
+    juce::Rectangle<float> hwButtonBounds(int hwBit) const;
     juce::Rectangle<float> keyCenterRect(int key0to48) const;
 
     std::function<void(float)> onScaleRequest;
@@ -73,9 +74,7 @@ private:
     struct ButtonItem {
         int hwBit = -1;
         juce::String label;
-        juce::String shiftLabel;
         juce::Rectangle<float> bounds;
-        bool momentaryHold = false;
         ButtonAccent accent = ButtonAccent::Standard;
     };
 
@@ -107,7 +106,7 @@ private:
     void drawHardwareLed(juce::Graphics& g, juce::Point<float> center, bool lit, float radius = 4.0f) const;
     void drawGlyph(juce::Graphics& g, GlyphKind kind, juce::Rectangle<float> r, bool lit) const;
     void drawNordKnob(juce::Graphics& g, const KnobItem& k, float value, bool hovered, bool active) const;
-    void drawTactileButton(juce::Graphics& g, const ButtonItem& b, bool down, bool hovered) const;
+    void drawTactileButton(juce::Graphics& g, const ButtonItem& b, bool down, bool hovered, bool latched) const;
     void drawControllerBay(juce::Graphics& g) const;
     void drawPitchStick(juce::Graphics& g) const;
     void drawModWheel(juce::Graphics& g) const;
@@ -168,7 +167,8 @@ private:
     bool draggingMod_ = false;
     float modDragStartY_ = 0.0f;
     float modDragStartVal_ = 0.0f;
-    int heldHwBtn_ = -1;
+    bool shiftLatched_ = false;
+    bool morphLatched_ = false;
     int activeMouseKey_ = -1;
     float activeScale_ = 1.0f;
     std::array<bool, 24> qwertyDown_{};
