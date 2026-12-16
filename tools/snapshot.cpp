@@ -487,6 +487,23 @@ int runUiInteractionChecks() {
                   && std::fabs(lockedMaster - 0.39f) < 0.01f,
               "lockMasterSection preserves master volume & limiter across setStateInformation()");
 
+        // Regression: pastePatchFromClipboard preserves locked master_level & locked parameters
+        if (auto* ml = pCold.apvts().getParameter("master_level")) ml->setValueNotifyingHost(0.90f);
+        pCold.copyPatchToClipboard();
+        if (auto* ml = pCold.apvts().getParameter("master_level")) ml->setValueNotifyingHost(0.25f);
+        if (auto* ff = pCold.apvts().getParameter("filt_freq")) ff->setValueNotifyingHost(0.84f);
+        pCold.midiCc().setLocked("filt_freq", true);
+        pCold.pastePatchFromClipboard();
+        const float pasteMaster = pCold.apvts().getParameter("master_level") != nullptr
+                                      ? pCold.apvts().getParameter("master_level")->getValue()
+                                      : 0.0f;
+        const float pasteFreq = pCold.apvts().getParameter("filt_freq") != nullptr
+                                    ? pCold.apvts().getParameter("filt_freq")->getValue()
+                                    : 0.0f;
+        check(std::fabs(pasteMaster - 0.25f) < 0.01f && std::fabs(pasteFreq - 0.84f) < 0.01f,
+              "pastePatchFromClipboard preserves locked master_level and locked parameters");
+        pCold.midiCc().setLocked("filt_freq", false);
+
         tmpDir.deleteRecursively();
     }
 

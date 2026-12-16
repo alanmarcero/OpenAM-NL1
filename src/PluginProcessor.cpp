@@ -1293,7 +1293,7 @@ void OpenAmNl1Processor::copyPatchToClipboard() {
 bool OpenAmNl1Processor::pastePatchFromClipboard() {
     if (clipboardBlob_.getSize() == 0) return false;
     recordUndoSnapshot();
-    applyKnobStateBlob(clipboardBlob_);
+    applyKnobStateBlob(clipboardBlob_, true);
     recordUndoSnapshot("paste");
     lastSession_.markDirty();
     return true;
@@ -1307,12 +1307,25 @@ juce::MemoryBlock OpenAmNl1Processor::captureKnobStateBlob() {
     return mb;
 }
 
-void OpenAmNl1Processor::applyKnobStateBlob(const juce::MemoryBlock& blob) {
+void OpenAmNl1Processor::applyKnobStateBlob(const juce::MemoryBlock& blob, bool preserveLocked) {
     auto xml = getXmlFromBinary(blob.getData(), int(blob.getSize()));
     if (!xml || !xml->hasTagName(apvts_.state.getType())) return;
     auto tree = juce::ValueTree::fromXml(*xml);
     if (!tree.isValid()) return;
+    std::vector<std::pair<juce::RangedAudioParameter*, float>> preserved;
+    if (preserveLocked) {
+        const bool lockMaster = getExtendedSettings().rt.lockMasterSection;
+        for (auto* p : getParameters()) {
+            if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(p)) {
+                const auto id = ranged->getParameterID();
+                if (midiCc_.isLocked(id) || (lockMaster && (id == "master_level" || id == "output_trim")))
+                    preserved.emplace_back(ranged, ranged->getValue());
+            }
+        }
+    }
     apvts_.replaceState(tree);
+    for (const auto& [ranged, val] : preserved)
+        ranged->setValueNotifyingHost(val);
     for (const auto& spec : kKnobParams) {
         if (auto* p = apvts_.getRawParameterValue(spec.id))
             uiCmdQueue_.push({ HwCmdKind::SetKnobAdc, spec.adcCh, 0, p->load() });
