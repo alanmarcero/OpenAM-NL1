@@ -468,6 +468,25 @@ int runUiInteractionChecks() {
         check(pCold.performRedo() && std::fabs(pCold.apvts().getRawParameterValue("osc_mix")->load() - 0.91f) < 0.01f,
               "Redo restores edited knob cleanly");
 
+        // Regression: lockMasterSection preserves master volume & limiter across setStateInformation()
+        auto lockExt = pCold.getExtendedSettings();
+        lockExt.rt.lockMasterSection = true;
+        lockExt.rt.masterVolumeDb = -5.0f;
+        lockExt.rt.limiterMode = 2;
+        pCold.applyExtendedSettings(lockExt, false);
+        if (auto* ml = pCold.apvts().getParameter("master_level"))
+            ml->setValueNotifyingHost(0.39f);
+        pCold.setStateInformation(stateBlob.getData(), int(stateBlob.getSize()));
+        const auto afterExt = pCold.getExtendedSettings();
+        const float lockedMaster = pCold.apvts().getParameter("master_level") != nullptr
+                                       ? pCold.apvts().getParameter("master_level")->getValue()
+                                       : 0.0f;
+        check(afterExt.rt.lockMasterSection
+                  && std::fabs(afterExt.rt.masterVolumeDb - (-5.0f)) < 0.01f
+                  && afterExt.rt.limiterMode == 2
+                  && std::fabs(lockedMaster - 0.39f) < 0.01f,
+              "lockMasterSection preserves master volume & limiter across setStateInformation()");
+
         tmpDir.deleteRecursively();
     }
 
