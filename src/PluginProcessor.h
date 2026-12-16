@@ -229,7 +229,7 @@ private:
     void saveLastRomPath(const juce::File& file);
     juce::File readLastRomPath() const;
     juce::MemoryBlock captureKnobStateBlob();
-    void applyKnobStateBlob(const juce::MemoryBlock& blob);
+    void applyKnobStateBlob(const juce::MemoryBlock& blob, bool preserveLocked = false);
     void refreshAudioThreadSettings();
 
     mutable juce::CriticalSection boardLock_; // Offline lifecycle ops ONLY (ROM load, state load, hard reset)
