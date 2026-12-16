@@ -1082,109 +1082,133 @@ void OpenAmNl1Processor::setStateInformation(const void* data, int sizeInBytes) 
     std::unique_ptr<juce::XmlElement> xml(getXmlFromBinary(data, sizeInBytes));
     if (!xml) return;
 
-    auto suppressDirty = lastSession_.suppressMarkingDirty();
-
-    if (auto* extXml = xml->getChildByName("OpenAMExtendedSettings")) {
-        auto ext = getExtendedSettings();
-        ext.fromXml(extXml);
-        applyExtendedSettings(ext, false);
-        xml->removeChildElement(extXml, true);
-    }
-    if (auto* abXml = xml->getChildByName("OpenAMAbCompare")) {
-        abSlots_.fromXml(abXml);
-        xml->removeChildElement(abXml, true);
-    }
-
-    juce::ValueTree apvtsTree;
-    juce::String savedRom;
-    bool exp12 = true;
-    juce::String eeB64;
-    juce::String liveAdcB64;
-    int prog = 0;
-
-    if (xml->hasTagName("OpenAMNL1State")) {
-        auto root = juce::ValueTree::fromXml(*xml);
-        if (!root.isValid()) return;
-        apvtsTree = root.getChildWithName(apvts_.state.getType());
-        if (auto hwNode = root.getChildWithName("HardwareState"); hwNode.isValid()) {
-            savedRom = hwNode.getProperty("romPath", "").toString();
-            exp12 = bool(hwNode.getProperty("expansion12v_hw", true));
-            eeB64 = hwNode.getProperty("eeprom24c16", "").toString();
-            liveAdcB64 = hwNode.getProperty("liveAdcB64", "").toString();
-            prog = std::clamp(int(hwNode.getProperty("program", 0)), 0, 98);
-        }
-    } else if (xml->hasTagName(apvts_.state.getType())) {
-        // Legacy v1 state blob backward compatibility
-        apvtsTree = juce::ValueTree::fromXml(*xml);
-        savedRom = apvtsTree.getProperty("romPath", "").toString();
-        exp12 = bool(apvtsTree.getProperty("expansion12v_hw", true));
-        eeB64 = apvtsTree.getProperty("eeprom24c16", "").toString();
-        prog = std::clamp(int(apvtsTree.getProperty("program", 0)), 0, 98);
-        apvtsTree.removeProperty("romPath", nullptr);
-        apvtsTree.removeProperty("expansion12v_hw", nullptr);
-        apvtsTree.removeProperty("eeprom24c16", nullptr);
-        apvtsTree.removeProperty("program", nullptr);
-    } else {
-        return;
-    }
-
-    if (apvtsTree.isValid()) {
-        midiCc_.restoreState(apvtsTree);
-        if (auto ccNode = apvtsTree.getChildWithName("MidiCcMappings"); ccNode.isValid())
-            apvtsTree.removeChild(ccNode, nullptr);
-        if (auto lockNode = apvtsTree.getChildWithName("LockedParams"); lockNode.isValid())
-            apvtsTree.removeChild(lockNode, nullptr);
-        apvts_.replaceState(apvtsTree);
-    }
-
-    // Load ROM on cold project load WITHOUT early-returning before restoring EEPROM, program & live edit buffer!
-    if (savedRom.isNotEmpty() && (!board_ || !board_->hasRom())) {
-        loadRomFile(juce::File(savedRom));
-    }
-
-    boardSwapBusy_.store(true, std::memory_order_release);
     {
-        const juce::ScopedLock sl(boardLock_);
-        if (board_) {
-            uiCmdQueue_.clear();
-            activeTapCount_ = 0;
-            uiButtonMaskShadow_.store(0u, std::memory_order_release);
-            uiShadowDirty_.store(false, std::memory_order_release);
-            board_->setButtonMask(0);
+        auto suppressDirty = lastSession_.suppressMarkingDirty();
 
-            if (eeB64.isNotEmpty()) {
-                juce::MemoryOutputStream mos;
-                if (juce::Base64::convertFromBase64(mos, eeB64) && mos.getDataSize() == nl1::I2cEeprom24C16::kSize) {
-                    board_->eeprom().loadData(static_cast<const uint8_t*>(mos.getData()), mos.getDataSize());
-                }
+        const auto prevExt = getExtendedSettings();
+        const bool prevLock = prevExt.rt.lockMasterSection;
+        auto* masterLevelParam = apvts_.getParameter("master_level");
+        const float prevMasterLevelNorm = masterLevelParam != nullptr ? masterLevelParam->getValue() : 0.92f;
+        auto* outputTrimParam = apvts_.getParameter("output_trim");
+        const float prevOutputTrimNorm = outputTrimParam != nullptr ? outputTrimParam->getValue() : 0.25f;
+
+        if (auto* extXml = xml->getChildByName("OpenAMExtendedSettings")) {
+            auto ext = prevExt;
+            ext.fromXml(extXml);
+            if (prevLock) {
+                ext.rt.lockMasterSection = true;
+                ext.rt.masterVolumeDb = prevExt.rt.masterVolumeDb;
+                ext.rt.limiterMode = prevExt.rt.limiterMode;
+                ext.rt.limiterCeilingDb = prevExt.rt.limiterCeilingDb;
             }
-            board_->setExpansion12Voice(exp12);
-            currentProgram_.store(prog, std::memory_order_relaxed);
+            applyExtendedSettings(ext, false);
+            xml->removeChildElement(extXml, true);
+        }
+        if (auto* abXml = xml->getChildByName("OpenAMAbCompare")) {
+            abSlots_.fromXml(abXml);
+            xml->removeChildElement(abXml, true);
+        }
 
-            if (board_->hasRom()) {
-                // Phase 0 FIXED ORDER: reset() -> fastBoot() -> Program Change -> settle -> restore live knob/edit overrides!
-                board_->reset();
-                board_->fastBoot();
-                board_->sendMidiProgramChange(0, uint8_t(prog));
-                board_->advanceMs(35.0);
-                pushAllParametersToBoardLocked();
-                if (liveAdcB64.isNotEmpty()) {
-                    juce::MemoryOutputStream amos;
-                    if (juce::Base64::convertFromBase64(amos, liveAdcB64)
-                        && amos.getDataSize() == nl1::NordLead1Board::ADC_COUNT) {
-                        const auto* adc = static_cast<const uint8_t*>(amos.getData());
-                        for (const auto& spec : kKnobParams)
-                            board_->setAdcChannel(spec.adcCh, adc[spec.adcCh]);
+        juce::ValueTree apvtsTree;
+        juce::String savedRom;
+        bool exp12 = true;
+        juce::String eeB64;
+        juce::String liveAdcB64;
+        int prog = 0;
+
+        if (xml->hasTagName("OpenAMNL1State")) {
+            auto root = juce::ValueTree::fromXml(*xml);
+            if (!root.isValid()) return;
+            apvtsTree = root.getChildWithName(apvts_.state.getType());
+            if (auto hwNode = root.getChildWithName("HardwareState"); hwNode.isValid()) {
+                savedRom = hwNode.getProperty("romPath", "").toString();
+                exp12 = bool(hwNode.getProperty("expansion12v_hw", true));
+                eeB64 = hwNode.getProperty("eeprom24c16", "").toString();
+                liveAdcB64 = hwNode.getProperty("liveAdcB64", "").toString();
+                prog = std::clamp(int(hwNode.getProperty("program", 0)), 0, 98);
+            }
+        } else if (xml->hasTagName(apvts_.state.getType())) {
+            // Legacy v1 state blob backward compatibility
+            apvtsTree = juce::ValueTree::fromXml(*xml);
+            savedRom = apvtsTree.getProperty("romPath", "").toString();
+            exp12 = bool(apvtsTree.getProperty("expansion12v_hw", true));
+            eeB64 = apvtsTree.getProperty("eeprom24c16", "").toString();
+            prog = std::clamp(int(apvtsTree.getProperty("program", 0)), 0, 98);
+            apvtsTree.removeProperty("romPath", nullptr);
+            apvtsTree.removeProperty("expansion12v_hw", nullptr);
+            apvtsTree.removeProperty("eeprom24c16", nullptr);
+            apvtsTree.removeProperty("program", nullptr);
+        } else {
+            return;
+        }
+
+        if (apvtsTree.isValid()) {
+            midiCc_.restoreState(apvtsTree);
+            if (auto ccNode = apvtsTree.getChildWithName("MidiCcMappings"); ccNode.isValid())
+                apvtsTree.removeChild(ccNode, nullptr);
+            if (auto lockNode = apvtsTree.getChildWithName("LockedParams"); lockNode.isValid())
+                apvtsTree.removeChild(lockNode, nullptr);
+            apvts_.replaceState(apvtsTree);
+            if (prevLock) {
+                if (masterLevelParam != nullptr)
+                    masterLevelParam->setValueNotifyingHost(prevMasterLevelNorm);
+                if (outputTrimParam != nullptr)
+                    outputTrimParam->setValueNotifyingHost(prevOutputTrimNorm);
+            }
+        }
+
+        // Load ROM on cold project load WITHOUT early-returning before restoring EEPROM, program & live edit buffer!
+        if (savedRom.isNotEmpty() && (!board_ || !board_->hasRom())) {
+            loadRomFile(juce::File(savedRom));
+        }
+
+        boardSwapBusy_.store(true, std::memory_order_release);
+        {
+            const juce::ScopedLock sl(boardLock_);
+            if (board_) {
+                uiCmdQueue_.clear();
+                activeTapCount_ = 0;
+                uiButtonMaskShadow_.store(0u, std::memory_order_release);
+                uiShadowDirty_.store(false, std::memory_order_release);
+                board_->setButtonMask(0);
+
+                if (eeB64.isNotEmpty()) {
+                    juce::MemoryOutputStream mos;
+                    if (juce::Base64::convertFromBase64(mos, eeB64) && mos.getDataSize() == nl1::I2cEeprom24C16::kSize) {
+                        board_->eeprom().loadData(static_cast<const uint8_t*>(mos.getData()), mos.getDataSize());
                     }
                 }
-                board_->advanceMs(15.0);
-            }
-            publishUiSnapshot();
-        }
-    }
-    boardSwapBusy_.store(false, std::memory_order_release);
+                board_->setExpansion12Voice(exp12);
+                currentProgram_.store(prog, std::memory_order_relaxed);
 
-    savedEditBlob_ = captureKnobStateBlob();
+                if (board_->hasRom()) {
+                    // Phase 0 FIXED ORDER: reset() -> fastBoot() -> Program Change -> settle -> restore live knob/edit overrides!
+                    board_->reset();
+                    board_->fastBoot();
+                    board_->sendMidiProgramChange(0, uint8_t(prog));
+                    board_->advanceMs(35.0);
+                    pushAllParametersToBoardLocked();
+                    if (liveAdcB64.isNotEmpty()) {
+                        juce::MemoryOutputStream amos;
+                        if (juce::Base64::convertFromBase64(amos, liveAdcB64)
+                            && amos.getDataSize() == nl1::NordLead1Board::ADC_COUNT) {
+                            const auto* adc = static_cast<const uint8_t*>(amos.getData());
+                            for (const auto& spec : kKnobParams) {
+                                if (prevLock && spec.adcCh == nl1::NordLead1Board::ADC_MASTER_LEVEL)
+                                    continue;
+                                board_->setAdcChannel(spec.adcCh, adc[spec.adcCh]);
+                            }
+                        }
+                    }
+                    board_->advanceMs(15.0);
+                }
+                publishUiSnapshot();
+            }
+        }
+        boardSwapBusy_.store(false, std::memory_order_release);
+
+        savedEditBlob_ = captureKnobStateBlob();
+    }
     lastSession_.onExternalStateRestored();
 }
 

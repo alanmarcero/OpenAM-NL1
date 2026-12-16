@@ -25,6 +25,7 @@ add_library(nl1_core STATIC
     emu/Cpu68331.cpp
     emu/Dsp56002.cpp
     emu/NordLead1Board.cpp)
+set_target_properties(nl1_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(nl1_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/emu)
 if(MSVC)
     target_compile_options(nl1_core PRIVATE /O2 /W3)
