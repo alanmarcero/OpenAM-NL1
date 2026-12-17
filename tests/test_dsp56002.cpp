@@ -154,6 +154,8 @@ int main() {
         sendBootWord(0x018040u); // DIV X0, A
         sendBootWord(0x200011u); // RND A
         sendBootWord(0x200011u); // RND A
+        sendBootWord(0x20001Du); // MAX A, B
+        sendBootWord(0x200015u); // MAXM A, B
         dsp.hostWrite(0, 0x08u);
         dsp.a_ = 0x1000000LL; dsp.x1_ = 0; dsp.x0_ = 1; dsp.sr_ = 0x0301u; // C=1
         dsp.step();
@@ -173,6 +175,12 @@ int main() {
         dsp.a_ = 0x00000000500000LL; dsp.sr_ = 0x0300u | nl1::Dsp56002::SR_S1;
         dsp.step();
         CHECK(dsp.a_ == 0x00000000800000LL, "RND A respects SR_S1 scaling mode (bit 22)");
+        dsp.a_ = -0x00100000000000LL; dsp.b_ = 0x00040000000000LL; dsp.sr_ = 0x0300u;
+        dsp.step();
+        CHECK(dsp.b_ == 0x00040000000000LL && (dsp.sr_ & 1u) == 0u, "MAX A, B (0x1D) keeps larger signed B when A < B");
+        dsp.a_ = -0x00100000000000LL; dsp.b_ = 0x00040000000000LL; dsp.sr_ = 0x0300u;
+        dsp.step();
+        CHECK(dsp.b_ == -0x00100000000000LL && (dsp.sr_ & 1u) != 0u, "MAXM A, B (0x15) picks larger-magnitude negative A");
     }
 
     std::printf("test_dsp56002: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);

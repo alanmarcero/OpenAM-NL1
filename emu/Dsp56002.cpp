@@ -832,12 +832,13 @@ inline void Dsp56002::execAlu(uint8_t b, int64_t& outVal, bool& hasDst, bool& ds
                     updateFlags(res, carry, ovf);
                     return;
                 }
-                case 0x15: { // MAX A, B (0x1D = MAXM A, B)
-                    if (!dstIsB) {
-                        // MAX A, B: if (B - A) <= 0 then B = A, C = 1 else C = 0
+                case 0x15: { // MAXM A, B (0x15, !dstIsB) / MAX A, B (0x1D, dstIsB)
+                    if (dstIsB) {
+                        // MAX A, B (0x1D): if (B - A) <= 0 then B = A, C = 1 else C = 0
                         if (a_ >= b_) { outVal = a_; hasDst = true; dstIsB = true; sr_ |= SR_C; }
                         else { sr_ &= uint16_t(~SR_C); }
                     } else {
+                        // MAXM A, B (0x15): if (|B| - |A|) <= 0 then B = A, C = 1 else C = 0
                         int64_t aa = a_ < 0 ? -a_ : a_;
                         int64_t ab = b_ < 0 ? -b_ : b_;
                         if (aa >= ab) { outVal = a_; hasDst = true; dstIsB = true; sr_ |= SR_C; }
@@ -1895,7 +1896,7 @@ bool Dsp56002::runUntilSsiTx(int maxSteps, int32_t& outSample24) {
     uint16_t curPc = 0;
     const DecodedOp* dp = nullptr;
     auto calcLaStop = [&]() __attribute__((always_inline)) -> uint32_t {
-        return (sr_ & SR_LF) ? uint32_t(la_) : 0xFFFFu;
+        return (sr_ & SR_LF) ? uint32_t(la_) : 0x10000u;
     };
     uint32_t laStop = calcLaStop();
 
