@@ -270,6 +270,11 @@ void Dsp56002::decodeSlot(uint16_t addr, uint32_t op) {
         return uint8_t(kS1[q] | (kS2[q] << 2) | ((b & 0x04u) << 2) | ((b & 0x08u) << 2)
                        | ((b & 0x02u) << 5) | ((b & 0x01u) << 7));
     };
+    auto hasAccSubConflict = [](uint8_t reg, uint8_t alu) -> bool {
+        if (alu == 0u || reg < 0x08u || reg > 0x0Du) return false;
+        const uint8_t aluDst = (alu == 0x15u) ? 1u : uint8_t((alu >> 3) & 1u); // MAXM (0x15) writes B
+        return (reg & 1u) == aluDst;
+    };
     const uint8_t top4 = uint8_t((op >> 20) & 0xFu);
     d.alu = (top4 != 0u) ? uint8_t(op & 0xFFu) : 0u;
     const bool isMpy = (d.alu & 0x80u) != 0;
@@ -299,16 +304,22 @@ void Dsp56002::decodeSlot(uint16_t addr, uint32_t op) {
         if (!isEA || ((mmrrr >> 3) & 7u) != 6u) {
             bool isY = (op & 0x080000u) != 0;
             bool isRead = (op & 0x008000u) != 0;
-            if (!isY) {
-                if (isRead) d.kind = (d.alu == 0) ? OP_SX_RD_NOP : (isMpy ? OP_SX_RD_MPY : OP_SX_RD_ALU);
-                else        d.kind = (d.alu == 0) ? OP_SX_WR_NOP : OP_SX_WR_ALU;
+            uint8_t reg5 = uint8_t((((op >> 20) & 3u) << 3) | ((op >> 16) & 7u));
+            if (isRead && hasAccSubConflict(reg5, d.alu)) {
+                d.kind = OP_GENERIC;
+                d.alu = 0;
             } else {
-                if (isRead) d.kind = (d.alu == 0) ? OP_SY_RD_NOP : (isMpy ? OP_SY_RD_MPY : OP_SY_RD_ALU);
-                else        d.kind = (d.alu == 0) ? OP_SY_WR_NOP : OP_SY_WR_ALU;
+                if (!isY) {
+                    if (isRead) d.kind = (d.alu == 0) ? OP_SX_RD_NOP : (isMpy ? OP_SX_RD_MPY : OP_SX_RD_ALU);
+                    else        d.kind = (d.alu == 0) ? OP_SX_WR_NOP : OP_SX_WR_ALU;
+                } else {
+                    if (isRead) d.kind = (d.alu == 0) ? OP_SY_RD_NOP : (isMpy ? OP_SY_RD_MPY : OP_SY_RD_ALU);
+                    else        d.kind = (d.alu == 0) ? OP_SY_WR_NOP : OP_SY_WR_ALU;
+                }
+                d.f0 = reg5;
+                d.f1 = mmrrr;
+                d.f2 = isEA ? 1u : 0u;
             }
-            d.f0 = uint8_t((((op >> 20) & 3u) << 3) | ((op >> 16) & 7u));
-            d.f1 = mmrrr;
-            d.f2 = isEA ? 1u : 0u;
         } else {
             d.kind = OP_GENERIC;
             d.alu = 0;
@@ -318,13 +329,25 @@ void Dsp56002::decodeSlot(uint16_t addr, uint32_t op) {
         if ((op & 0xFFFF00u) == 0x200000u) {
             d.kind = isMpy ? OP_ALU_MPY : OP_ALU_ONLY;
         } else if (top8 >= 0x24u) {
-            d.kind = OP_MOVE_IMM8;
-            d.f0 = uint8_t(top8 & 0x1Fu);
-            d.f1 = uint8_t((op >> 8) & 0xFFu);
+            uint8_t dst5 = uint8_t(top8 & 0x1Fu);
+            if (hasAccSubConflict(dst5, d.alu)) {
+                d.kind = OP_GENERIC;
+                d.alu = 0;
+            } else {
+                d.kind = OP_MOVE_IMM8;
+                d.f0 = dst5;
+                d.f1 = uint8_t((op >> 8) & 0xFFu);
+            }
         } else if ((op & 0xFFE000u) != 0x204000u) {
-            d.kind = OP_MOVE_REG;
-            d.f0 = uint8_t((op >> 13) & 0x1Fu);
-            d.f1 = uint8_t((op >> 8) & 0x1Fu);
+            uint8_t dst5 = uint8_t((op >> 8) & 0x1Fu);
+            if (hasAccSubConflict(dst5, d.alu)) {
+                d.kind = OP_GENERIC;
+                d.alu = 0;
+            } else {
+                d.kind = OP_MOVE_REG;
+                d.f0 = uint8_t((op >> 13) & 0x1Fu);
+                d.f1 = dst5;
+            }
         } else {
             d.kind = OP_R_UPDATE;
             d.f0 = uint8_t((op >> 8) & 0x1Fu);
