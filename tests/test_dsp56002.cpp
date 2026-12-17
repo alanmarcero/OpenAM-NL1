@@ -181,6 +181,28 @@ int main() {
         dsp.a_ = -0x00100000000000LL; dsp.b_ = 0x00040000000000LL; dsp.sr_ = 0x0300u;
         dsp.step();
         CHECK(dsp.b_ == -0x00100000000000LL && (dsp.sr_ & 1u) != 0u, "MAXM A, B (0x15) picks larger-magnitude negative A");
+
+        // Wave 3A regressions: MOVE #xx, D shifts <<16 only for X0..Y1 and A/B (not A0..B2);
+        // parallel move to A2/B2 takes precedence over ALU write in execParallelMove.
+        dsp.reset();
+        sendBootWord(0x283400u); // MOVE #$34, A0 -> LSBs (0x000034)
+        sendBootWord(0x2C5600u); // MOVE #$56, A1 -> LSBs (0x000056)
+        sendBootWord(0x2A7810u); // ADD B, A  #$78, A2 -> A2=0x78 (LSBs, not overwritten by ADD)
+        sendBootWord(0x241200u); // MOVE #$12, X0 -> MSBs (0x120000)
+        sendBootWord(0x2E8000u); // MOVE #$80, A  -> MSBs sign-extended (-0.5)
+        dsp.hostWrite(0, 0x08u);
+        dsp.a_ = 0; dsp.b_ = int64_t(0x111111) << 24;
+        dsp.step();
+        CHECK((dsp.a_ & 0xFFFFFFLL) == 0x000034LL, "MOVE #$34, A0 loads 8 LSBs");
+        dsp.step();
+        CHECK(((dsp.a_ >> 24) & 0xFFFFFFLL) == 0x000056LL, "MOVE #$56, A1 loads 8 LSBs");
+        dsp.step();
+        CHECK(((dsp.a_ >> 48) & 0xFFLL) == 0x78LL && ((dsp.a_ >> 24) & 0xFFFFFFLL) == 0x000056LL,
+              "ADD B, A  #$78, A2 loads A2 LSBs and suppresses ALU overwrite");
+        dsp.step();
+        CHECK(dsp.x0_ == 0x120000u, "MOVE #$12, X0 loads 8 MSBs");
+        dsp.step();
+        CHECK(dsp.a_ == (int64_t(-0x800000) << 24), "MOVE #$80, A loads 8 MSBs sign-extended");
     }
 
     std::printf("test_dsp56002: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);

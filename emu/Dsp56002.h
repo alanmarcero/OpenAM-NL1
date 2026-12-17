@@ -3,6 +3,19 @@
 #include <cstdint>
 #include <vector>
 
+#if defined(__clang__) && defined(__x86_64__) && defined(__has_attribute)
+#if __has_attribute(preserve_most)
+#define NL1_COLD_ABI __attribute__((noinline, cold, preserve_most))
+#endif
+#endif
+#ifndef NL1_COLD_ABI
+#if defined(__GNUC__) || defined(__clang__)
+#define NL1_COLD_ABI __attribute__((noinline, cold))
+#else
+#define NL1_COLD_ABI
+#endif
+#endif
+
 namespace nl1 {
 
 // Motorola DSP56002 24-bit Fixed-Point Digital Signal Processor Emulator
@@ -109,35 +122,51 @@ private:
         OP_GENERIC = 0,
         OP_NOP,
         OP_ALU_ONLY,
+        OP_ALU_MPY,
         OP_MOVE_REG,
         OP_MOVE_IMM8,
-        OP_SINGLE_X,
-        OP_SINGLE_Y,
+        OP_SX_RD_NOP,
+        OP_SX_RD_MPY,
+        OP_SX_RD_ALU,
+        OP_SX_WR_NOP,
+        OP_SX_WR_ALU,
+        OP_SY_RD_NOP,
+        OP_SY_RD_MPY,
+        OP_SY_RD_ALU,
+        OP_SY_WR_NOP,
+        OP_SY_WR_ALU,
+        OP_DUAL_RR_MPY,
+        OP_DUAL_RR_NOP,
+        OP_DUAL_RR_ALU,
+        OP_DUAL_RW_MPY,
+        OP_DUAL_WR_MPY,
         OP_DUAL_XY,
         OP_MOVE_XR,
         OP_MOVE_RY,
-        OP_TCC,
         OP_R_UPDATE,
+        OP_TCC,
         OP_JMP_IMM12,
         OP_JCC_IMM12,
         OP_MOVEP_SSI_TX
     };
     struct DecodedOp {
-        uint32_t raw = 0;
+        const void* handler = nullptr;
         OpKind   kind = OP_NOP;
         uint8_t  alu = 0;
+        uint8_t  needCcr = 1;
         uint8_t  f0 = 0;
         uint8_t  f1 = 0;
         uint8_t  f2 = 0;
         uint8_t  f3 = 0;
         uint8_t  f4 = 0;
-        uint8_t  f5 = 0;
-        uint8_t  f6 = 0;
     };
+    static_assert(sizeof(DecodedOp) == 16, "DecodedOp must be 16 bytes");
     DecodedOp dec_[512]{};
+    bool handlersBound_ = false;
     void decodeSlot(uint16_t addr, uint32_t op);
     inline void execAluFast(uint8_t aluByte, int64_t& outVal, bool& hasDst, bool& dstIsB);
-    void execAluSlow(uint8_t aluByte, int64_t& outVal, bool& hasDst, bool& dstIsB);
+    NL1_COLD_ABI void execAluSlow(uint8_t aluByte, int64_t& outVal, bool& hasDst, bool& dstIsB);
+    NL1_COLD_ABI void execInstructionSlow(uint32_t op);
 
     // Host Interface HI08 registers
     uint8_t icr_ = 0;
@@ -200,8 +229,16 @@ private:
     inline void updateFlagsBasic(int64_t res);
     inline bool testCond(uint8_t cc) const;
 
-    void stackPush(uint16_t h, uint16_t l);
-    void stackPop(uint16_t& h, uint16_t& l);
+    inline void stackPush(uint16_t h, uint16_t l) {
+        sp_ = uint8_t((sp_ + 1) & 0x0Fu);
+        ssh_[sp_] = h;
+        ssl_[sp_] = l;
+    }
+    inline void stackPop(uint16_t& h, uint16_t& l) {
+        h = ssh_[sp_];
+        l = ssl_[sp_];
+        sp_ = uint8_t((sp_ - 1) & 0x0Fu);
+    }
 
     // AGU address calculation & modulo update
     void setM(uint8_t r, uint16_t val);
@@ -212,8 +249,8 @@ private:
     // Register & peripheral access
     inline uint32_t readReg6(uint8_t reg);
     inline void     writeReg6(uint8_t reg, uint32_t v);
-    uint32_t readPeriphX(uint16_t addr);
-    void     writePeriphX(uint16_t addr, uint32_t v);
+    NL1_COLD_ABI uint32_t readPeriphX(uint16_t addr);
+    NL1_COLD_ABI void     writePeriphX(uint16_t addr, uint32_t v);
     inline uint32_t readMemX(uint16_t addr) {
         if (addr >= 0xFFC0u) return readPeriphX(addr);
         return xPtr_[addr];
