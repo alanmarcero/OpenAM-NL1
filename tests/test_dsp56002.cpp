@@ -262,6 +262,31 @@ int main() {
         CHECK(dsp.pc_ == 0x0008u, "JSCLR #0, X:$10 pushed return address");
         dsp.step(); // JSSET #0, X:$10, $0050 (not taken)
         CHECK(dsp.pc_ == 0x000Au, "JSSET #0, X:$10 not taken consumes target word");
+
+        // Wave 5D regression: runUntilSsiTx matches step on parallel move writing A0..B1 conflicting with ALU dst (incl. MAXM 0x15)
+        const uint32_t ops[] = {
+            0x54C010u, // ADD B, A  X:(R0), A1
+            0x5CB080u, // MPY +X0, X0, A  Y:(R0)-, A1
+            0x2C1280u, // MPY +X0, X0, A  #$12, A1
+            0x208C10u, // ADD B, A  X0, A1
+            0x55C015u, // MAXM A, B  X:(R0), B1 (MAXM 0x15 writes B)
+        };
+        nl1::Dsp56002 ds, df;
+        for (uint32_t op : ops) {
+            ds.reset(); df.reset();
+            ds.hostWrite(0, 0x08u); df.hostWrite(0, 0x08u);
+            ds.writeP(0x10u, op); df.writeP(0x10u, op);
+            ds.writeX(0x40u, 0x123456u); df.writeX(0x40u, 0x123456u);
+            ds.writeY(0x40u, 0x654321u); df.writeY(0x40u, 0x654321u);
+            ds.pc_ = df.pc_ = 0x10u; ds.r_[0] = df.r_[0] = 0x40u;
+            ds.x0_ = df.x0_ = 0x400000u; ds.y0_ = df.y0_ = 0x200000u;
+            ds.a_ = df.a_ = 0x0002334455667788LL;
+            ds.b_ = df.b_ = -0x0001112233445566LL;
+            ds.step();
+            int32_t dummy = 0; df.runUntilSsiTx(1, dummy);
+            CHECK(ds.a_ == df.a_ && ds.b_ == df.b_ && ds.sr_ == df.sr_,
+                  "runUntilSsiTx matches step on accumulator sub-register write conflict");
+        }
     }
 
     std::printf("test_dsp56002: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);

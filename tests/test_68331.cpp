@@ -92,6 +92,23 @@ int main() {
     cpu.d[2] = 0x80000000u; cpu.d[0] = 0u; cpu.d[1] = 0xFFFFFFFFu; cpu.sr = 0x2700u; cpu.step();
     CHECK((cpu.sr & nl1::Cpu68331::SR_V) != 0u, "DIVS.L INT64_MIN/-1 sets V without crash");
 
+    // Wave 5D regressions: ABCD/SBCD -(A7) word-aligned step-2, LINK.L, CHK.L
+    ram.mem[0x0FFE] = 0x12u; ram.mem[0x0FFC] = 0x34u;
+    ram.w16(0x0320, 0xCF0Fu); // ABCD -(A7), -(A7)
+    ram.w16(0x0322, 0x8F0Fu); // SBCD -(A7), -(A7)
+    ram.w16(0x0324, 0x480Au); ram.w32(0x0326, 0xFFFFFFF0u); // LINK.L A2, #-16
+    ram.w16(0x032A, 0x4300u); // CHK.L D0, D1
+    ram.w32(6u * 4u, 0x0400u);
+    cpu.pc = 0x0320u; cpu.a[7] = 0x1000u; cpu.sr = 0x2700u; cpu.step();
+    CHECK(cpu.a[7] == 0x0FFCu && ram.mem[0x0FFC] == 0x46u, "ABCD -(A7),-(A7) steps A7 by 2 each");
+    ram.mem[0x0FFA] = 0x15u; ram.mem[0x0FF8] = 0x40u;
+    cpu.sr = 0x2700u; cpu.step();
+    CHECK(cpu.a[7] == 0x0FF8u && ram.mem[0x0FF8] == 0x25u, "SBCD -(A7),-(A7) steps A7 by 2 each");
+    cpu.a[2] = 0x12345678u; cpu.a[7] = 0x2000u; cpu.step();
+    CHECK(cpu.a[2] == 0x1FFCu && cpu.a[7] == 0x1FECu && cpu.pc == 0x032Au, "LINK.L A2, #-16");
+    cpu.d[0] = 100u; cpu.d[1] = 200u; cpu.sr = 0x2700u; cpu.step();
+    CHECK(cpu.pc == 0x0400u && (cpu.sr & nl1::Cpu68331::SR_N) == 0u, "CHK.L traps when Dn > bound");
+
     std::printf("test_68331: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;
 }

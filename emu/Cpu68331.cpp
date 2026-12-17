@@ -481,11 +481,14 @@ int Cpu68331::step() {
                 EA ea = resolveEA(eaMode, eaReg, Size::Long);
                 a[regHi] = ea.addr;
                 cycles = 4;
-            } else if ((op & 0x01C0u) == 0x0180u) {
-                // CHK <ea>, Dn
-                EA ea = resolveEA(eaMode, eaReg, Size::Word);
-                int16_t bound = int16_t(readEA(ea, Size::Word));
-                int16_t val = int16_t(d[regHi] & 0xFFFFu);
+            } else if ((op & 0x0140u) == 0x0100u && (op & 0x01C0u) != 0x01C0u) {
+                // CHK.W / CHK.L <ea>, Dn
+                const bool isWord = (op & 0x0080u) != 0;
+                const Size sz = isWord ? Size::Word : Size::Long;
+                EA ea = resolveEA(eaMode, eaReg, sz);
+                const uint32_t rawBound = readEA(ea, sz);
+                int32_t bound = isWord ? int32_t(int16_t(rawBound & 0xFFFFu)) : int32_t(rawBound);
+                int32_t val = isWord ? int32_t(int16_t(d[regHi] & 0xFFFFu)) : int32_t(d[regHi]);
                 if (val < 0) { sr |= SR_N; enterException(6); }
                 else if (val > bound) { sr &= uint16_t(~SR_N); enterException(6); }
                 cycles = 10;
@@ -551,6 +554,13 @@ int Cpu68331::step() {
                     setFlagsLogic(res, sz);
                     cycles = 6;
                 }
+            } else if ((op & 0xFFF8u) == 0x4808u) {
+                // LINK.L An, #disp32 (CPU32)
+                int32_t disp = int32_t(fetch32());
+                push32(a[eaReg]);
+                a[eaReg] = a[7];
+                a[7] = uint32_t(int32_t(a[7]) + disp);
+                cycles = 18;
             } else if ((op & 0xFFC0u) == 0x4800u) {
                 // NBCD
                 EA ea = resolveEA(eaMode, eaReg, Size::Byte);
@@ -956,7 +966,10 @@ int Cpu68331::step() {
                 uint8_t s = 0, t = 0;
                 uint32_t dstAddr = 0;
                 if (eaMode == 0) { s = uint8_t(d[eaReg]); t = uint8_t(d[regHi]); }
-                else { a[eaReg]--; s = r8(a[eaReg]); a[regHi]--; dstAddr = a[regHi]; t = r8(dstAddr); }
+                else {
+                    a[eaReg] -= (eaReg == 7) ? 2u : 1u; s = r8(a[eaReg]);
+                    a[regHi] -= (regHi == 7) ? 2u : 1u; dstAddr = a[regHi]; t = r8(dstAddr);
+                }
                 int x = (sr & SR_X) ? 1 : 0;
                 int lo = (t & 0xF) - (s & 0xF) - x;
                 int b = 0;
@@ -1105,7 +1118,10 @@ int Cpu68331::step() {
                 uint8_t s = 0, t = 0;
                 uint32_t dstAddr = 0;
                 if (eaMode == 0) { s = uint8_t(d[eaReg]); t = uint8_t(d[regHi]); }
-                else { a[eaReg]--; s = r8(a[eaReg]); a[regHi]--; dstAddr = a[regHi]; t = r8(dstAddr); }
+                else {
+                    a[eaReg] -= (eaReg == 7) ? 2u : 1u; s = r8(a[eaReg]);
+                    a[regHi] -= (regHi == 7) ? 2u : 1u; dstAddr = a[regHi]; t = r8(dstAddr);
+                }
                 int x = (sr & SR_X) ? 1 : 0;
                 int lo = (t & 0xF) + (s & 0xF) + x;
                 int carry = 0;
