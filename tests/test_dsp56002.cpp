@@ -98,6 +98,53 @@ int main() {
         CHECK(dsp.runUntilSsiTx(8, out), "MAC overflow SSI TX");
         CHECK((dsp.sr_ & (nl1::Dsp56002::SR_V | nl1::Dsp56002::SR_L)) == (nl1::Dsp56002::SR_V | nl1::Dsp56002::SR_L),
               "MAC 56-bit overflow sets SR_V and SR_L");
+
+        // TST preserves C; RND and ABS set V|L on overflow; S1 scales up / S0 scales down; L:$10->A10 sign-extends 56-bit
+        dsp.reset();
+        sendBootWord(0x200003u); // TST A
+        sendBootWord(0x200011u); // RND A
+        sendBootWord(0x08CE2Fu);
+        dsp.hostWrite(0, 0x08u);
+        dsp.a_ = 0x007FFFFFFFFFFFFELL;
+        dsp.sr_ = 0x0300u | nl1::Dsp56002::SR_C;
+        dsp.step();
+        CHECK((dsp.sr_ & nl1::Dsp56002::SR_C) != 0, "TST A preserves SR_C");
+        dsp.step();
+        CHECK(dsp.a_ == -0x0080000000000000LL &&
+              (dsp.sr_ & (nl1::Dsp56002::SR_V | nl1::Dsp56002::SR_L)) == (nl1::Dsp56002::SR_V | nl1::Dsp56002::SR_L),
+              "RND A sets V|L on 56-bit overflow");
+
+        dsp.reset();
+        sendBootWord(0x200026u); // ABS A
+        sendBootWord(0x409000u); // MOVE L:$10, A10
+        sendBootWord(0x200000u);
+        dsp.hostWrite(0, 0x08u);
+        dsp.a_ = -0x0080000000000000LL;
+        dsp.sr_ = 0x0300u;
+        dsp.step();
+        CHECK((dsp.sr_ & (nl1::Dsp56002::SR_V | nl1::Dsp56002::SR_L)) == (nl1::Dsp56002::SR_V | nl1::Dsp56002::SR_L),
+              "ABS -2^55 sets V|L");
+        dsp.a_ = -1LL << 48; // A2 = 0xFF (negative)
+        dsp.writeX(0x10, 0x123456u);
+        dsp.writeY(0x10, 0x789ABCu);
+        dsp.step();
+        CHECK(dsp.a_ < 0 && ((dsp.a_ >> 48) & 0xFFLL) == 0xFFLL &&
+              ((dsp.a_ >> 24) & 0xFFFFFFLL) == 0x123456LL &&
+              (dsp.a_ & 0xFFFFFFLL) == 0x789ABCLL,
+              "MOVE L:$10, A10 preserves negative 56-bit sign extension");
+
+        // SR_S1 scales UP (<<1), SR_S0 scales DOWN (>>1)
+        dsp.reset();
+        sendBootWord(0x21C400u); // MOVE A, X0
+        sendBootWord(0x21C400u); // MOVE A, X0
+        dsp.hostWrite(0, 0x08u);
+        dsp.a_ = int64_t(0x200000) << 24;
+        dsp.sr_ = 0x0300u | nl1::Dsp56002::SR_S1;
+        dsp.step();
+        CHECK(dsp.x0_ == 0x400000u, "SR_S1 scales accumulator UP (<<1)");
+        dsp.sr_ = 0x0300u | nl1::Dsp56002::SR_S0;
+        dsp.step();
+        CHECK(dsp.x0_ == 0x100000u, "SR_S0 scales accumulator DOWN (>>1)");
     }
 
     std::printf("test_dsp56002: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);

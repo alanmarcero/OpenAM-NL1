@@ -355,8 +355,8 @@ NL1_FORCEINLINE uint32_t Dsp56002::readAccum24Limited(int64_t acc) {
     // Scaling mode S1:S0 (SR bits 11:10) — fast path when S1:S0 == 0
     int64_t v = acc;
     if (NL1_UNLIKELY((sr_ & (SR_S0 | SR_S1)) != 0)) {
-        if (sr_ & SR_S1) v >>= 1;
-        else v <<= 1;
+        if (sr_ & SR_S1) v <<= 1;
+        else v >>= 1;
     }
 
     if (NL1_UNLIKELY(uint64_t(v >> 47) + 1ULL > 1ULL)) {
@@ -746,13 +746,16 @@ inline void Dsp56002::execAlu(uint8_t b, int64_t& outVal, bool& hasDst, bool& ds
                     // TFR does NOT affect CCR!
                     return;
                 case 0x02: { // ADDR S, D: D = (D >> 1) + S
-                    int64_t res = sext56((dstAcc >> 1) + srcAcc);
+                    int64_t dr = dstAcc >> 1;
+                    int64_t res = sext56(dr + srcAcc);
+                    bool carry = (((uint64_t(dr) & 0x00FFFFFFFFFFFFFFULL) + (uint64_t(srcAcc) & 0x00FFFFFFFFFFFFFFULL)) >> 56) != 0;
+                    bool ovf = ((~(dr ^ srcAcc) & (dr ^ res)) & (1LL << 55)) != 0;
                     outVal = res; hasDst = true;
-                    updateFlags(res, false, false);
+                    updateFlags(res, carry, ovf);
                     return;
                 }
-                case 0x03: // TST D
-                    updateFlags(dstAcc, false, false);
+                case 0x03: // TST D (preserves C)
+                    updateFlagsBasic(dstAcc);
                     return;
                 case 0x05: { // CMP S, D (D - S)
                     int64_t raw = dstAcc - srcAcc;
@@ -763,16 +766,20 @@ inline void Dsp56002::execAlu(uint8_t b, int64_t& outVal, bool& hasDst, bool& ds
                     return;
                 }
                 case 0x06: { // SUBR S, D: D = (D >> 1) - S
-                    int64_t res = sext56((dstAcc >> 1) - srcAcc);
+                    int64_t dr = dstAcc >> 1;
+                    int64_t res = sext56(dr - srcAcc);
+                    bool carry = ((uint64_t(dr) & 0x00FFFFFFFFFFFFFFULL) < (uint64_t(srcAcc) & 0x00FFFFFFFFFFFFFFULL));
+                    bool ovf = (((dr ^ srcAcc) & (dr ^ res)) & (1LL << 55)) != 0;
                     outVal = res; hasDst = true;
-                    updateFlags(res, false, false);
+                    updateFlags(res, carry, ovf);
                     return;
                 }
                 case 0x07: { // CMPM S, D: |D| - |S|
                     int64_t ad = dstAcc < 0 ? -dstAcc : dstAcc;
                     int64_t as = srcAcc < 0 ? -srcAcc : srcAcc;
-                    int64_t res = sext56(ad - as);
-                    updateFlags(res, ad < as, false);
+                    int64_t diff = ad - as;
+                    int64_t res = sext56(diff);
+                    updateFlags(res, ad < as, diff != res);
                     return;
                 }
                 case 0x10: { // ADD S, D
@@ -784,18 +791,22 @@ inline void Dsp56002::execAlu(uint8_t b, int64_t& outVal, bool& hasDst, bool& ds
                     return;
                 }
                 case 0x11: { // RND D (convergent rounding of D1:D0 -> D1, D0=0)
-                    int64_t res = dstAcc + 0x000000800000LL;
-                    if ((res & 0xFFFFFFLL) == 0) res &= ~0x000001000000LL; // tie -> even
-                    res &= ~0xFFFFFFLL;
-                    res = sext56(res);
+                    int64_t raw = dstAcc + 0x000000800000LL;
+                    if ((raw & 0xFFFFFFLL) == 0) raw &= ~0x000001000000LL; // tie -> even
+                    raw &= ~0xFFFFFFLL;
+                    int64_t res = sext56(raw);
                     outVal = res; hasDst = true;
                     updateFlagsBasic(res);
+                    if (raw != res) sr_ |= SR_V | SR_L;
                     return;
                 }
                 case 0x12: { // ADDL S, D: D = (D << 1) + S
-                    int64_t res = sext56((dstAcc << 1) + srcAcc);
+                    int64_t dl = sext56(dstAcc << 1);
+                    int64_t res = sext56(dl + srcAcc);
+                    bool carry = (((uint64_t(dl) & 0x00FFFFFFFFFFFFFFULL) + (uint64_t(srcAcc) & 0x00FFFFFFFFFFFFFFULL)) >> 56) != 0;
+                    bool ovf = ((~(dl ^ srcAcc) & (dl ^ res)) & (1LL << 55)) != 0;
                     outVal = res; hasDst = true;
-                    updateFlags(res, false, false);
+                    updateFlags(res, carry, ovf);
                     return;
                 }
                 case 0x13: // CLR D
@@ -824,9 +835,12 @@ inline void Dsp56002::execAlu(uint8_t b, int64_t& outVal, bool& hasDst, bool& ds
                     return;
                 }
                 case 0x16: { // SUBL S, D: D = (D << 1) - S
-                    int64_t res = sext56((dstAcc << 1) - srcAcc);
+                    int64_t dl = sext56(dstAcc << 1);
+                    int64_t res = sext56(dl - srcAcc);
+                    bool carry = ((uint64_t(dl) & 0x00FFFFFFFFFFFFFFULL) < (uint64_t(srcAcc) & 0x00FFFFFFFFFFFFFFULL));
+                    bool ovf = (((dl ^ srcAcc) & (dl ^ res)) & (1LL << 55)) != 0;
                     outVal = res; hasDst = true;
-                    updateFlags(res, false, false);
+                    updateFlags(res, carry, ovf);
                     return;
                 }
                 case 0x17: { // NOT D (complements D1 only!)
@@ -849,10 +863,12 @@ inline void Dsp56002::execAlu(uint8_t b, int64_t& outVal, bool& hasDst, bool& ds
                 }
                 case 0x21: { // ADC X, D
                     int64_t s = (int64_t(sext24(x1_)) << 24) | int64_t(x0_ & 0xFFFFFFu);
-                    int64_t c = (sr_ & SR_C) ? 1LL : 0LL;
-                    int64_t res = sext56(dstAcc + s + c);
+                    uint64_t c = (sr_ & SR_C) ? 1ULL : 0ULL;
+                    int64_t res = sext56(dstAcc + s + int64_t(c));
+                    bool carry = (((uint64_t(dstAcc) & 0x00FFFFFFFFFFFFFFULL) + (uint64_t(s) & 0x00FFFFFFFFFFFFFFULL) + c) >> 56) != 0;
+                    bool ovf = ((~(dstAcc ^ s) & (dstAcc ^ res)) & (1LL << 55)) != 0;
                     outVal = res; hasDst = true;
-                    updateFlags(res, false, false);
+                    updateFlags(res, carry, ovf);
                     return;
                 }
                 case 0x22: { // ASR D
@@ -884,8 +900,10 @@ inline void Dsp56002::execAlu(uint8_t b, int64_t& outVal, bool& hasDst, bool& ds
                 }
                 case 0x26: { // ABS D
                     int64_t res = dstAcc < 0 ? sext56(-dstAcc) : dstAcc;
+                    bool ovf = (dstAcc == (-1LL << 55));
                     outVal = res; hasDst = true;
                     updateFlagsBasic(res);
+                    if (ovf) sr_ |= SR_V | SR_L;
                     return;
                 }
                 case 0x27: { // ROR D (D1 through C)
@@ -1025,8 +1043,9 @@ inline void Dsp56002::execAlu(uint8_t b, int64_t& outVal, bool& hasDst, bool& ds
                 case 7: { // CMPM J, D (|D| - |J|)
                     int64_t ad = dstAcc < 0 ? -dstAcc : dstAcc;
                     int64_t as = s56 < 0 ? -s56 : s56;
-                    int64_t res = sext56(ad - as);
-                    updateFlags(res, ad < as, false);
+                    int64_t diff = ad - as;
+                    int64_t res = sext56(diff);
+                    updateFlags(res, ad < as, diff != res);
                     return;
                 }
             }
@@ -1061,13 +1080,11 @@ inline void Dsp56002::execAlu(uint8_t b, int64_t& outVal, bool& hasDst, bool& ds
             res = sext56(dstAcc + prod);
             ovf = ((~(dstAcc ^ prod) & (dstAcc ^ res)) & (1LL << 55)) != 0;
         } else { // MACR
-            int64_t sum = sext56(dstAcc + prod);
-            ovf = ((~(dstAcc ^ prod) & (dstAcc ^ sum)) & (1LL << 55)) != 0;
-            res = sum + 0x000000800000LL;
-            if ((res & 0xFFFFFFLL) == 0) res &= ~0x000001000000LL;
-            int64_t r2 = sext56(res & ~0xFFFFFFLL);
-            if (((~(sum ^ 0x000000800000LL) & (sum ^ r2)) & (1LL << 55)) != 0) ovf = true;
-            res = r2;
+            int64_t raw = dstAcc + prod + 0x000000800000LL;
+            if ((raw & 0xFFFFFFLL) == 0) raw &= ~0x000001000000LL;
+            raw &= ~0xFFFFFFLL;
+            res = sext56(raw);
+            ovf = (raw != res);
         }
         outVal = res;
         hasDst = true;
@@ -1187,8 +1204,8 @@ inline void Dsp56002::execParallelMove(uint32_t op, bool& writeA, int64_t& valA,
                 uint32_t vx = readMemX(addr);
                 uint32_t vy = readMemY(addr);
                 switch (lll) {
-                    case 0: writeA = true; valA = (a_ & 0xFF000000000000LL) | (int64_t(vx) << 24) | int64_t(vy); break; // A10
-                    case 1: writeB = true; valB = (b_ & 0xFF000000000000LL) | (int64_t(vx) << 24) | int64_t(vy); break; // B10
+                    case 0: writeA = true; valA = sext56((a_ & 0xFF000000000000LL) | (int64_t(vx) << 24) | int64_t(vy)); break; // A10
+                    case 1: writeB = true; valB = sext56((b_ & 0xFF000000000000LL) | (int64_t(vx) << 24) | int64_t(vy)); break; // B10
                     case 2: x1_ = vx; x0_ = vy; break; // X
                     case 3: y1_ = vx; y0_ = vy; break; // Y
                     case 4: writeA = true; valA = (int64_t(sext24(vx)) << 24) | int64_t(vy); break; // A
@@ -1726,16 +1743,14 @@ NL1_FORCEINLINE void Dsp56002::execAluFast(uint8_t b, int64_t& outVal, bool& has
         const int64_t acc = dstIsB ? b_ : a_;
         const bool isMac = (b & 2u) != 0;
         const bool isRnd = (b & 1u) != 0;
-        const int64_t sum = isMac ? (acc + prod) : prod;
-        int64_t res = sext56(sum);
-        bool ovf = isMac && (((~(acc ^ prod) & (acc ^ res)) & (1LL << 55)) != 0);
+        int64_t raw = isMac ? (acc + prod) : prod;
         if (isRnd) {
-            int64_t r1 = res + 0x000000800000LL;
-            if ((r1 & 0xFFFFFFLL) == 0) r1 &= ~0x000001000000LL;
-            const int64_t r2 = sext56(r1 & ~0xFFFFFFLL);
-            if (((~(res ^ 0x000000800000LL) & (res ^ r2)) & (1LL << 55)) != 0) ovf = true;
-            res = r2;
+            raw += 0x000000800000LL;
+            if ((raw & 0xFFFFFFLL) == 0) raw &= ~0x000001000000LL;
+            raw &= ~0xFFFFFFLL;
         }
+        const int64_t res = sext56(raw);
+        const bool ovf = (raw != res);
         outVal = res;
         hasDst = true;
         updateFlagsBasic(res);
@@ -1773,7 +1788,7 @@ NL1_FORCEINLINE void Dsp56002::execAluFast(uint8_t b, int64_t& outVal, bool& has
         const int64_t srcAcc = dstIsB ? a_ : b_;
         switch (b & 0x37u) {
             case 0x01: outVal = srcAcc; hasDst = true; return; // TFR S, D
-            case 0x03: updateFlags(dstAcc, false, false); return; // TST D
+            case 0x03: updateFlagsBasic(dstAcc); return; // TST D (preserves C)
             case 0x05: { // CMP S, D
                 const int64_t res = sext56(dstAcc - srcAcc);
                 const bool carry = (uint64_t(dstAcc & 0x00FFFFFFFFFFFFFFULL) < uint64_t(srcAcc & 0x00FFFFFFFFFFFFFFULL));
@@ -1819,6 +1834,342 @@ bool Dsp56002::runUntilSsiTx(int maxSteps, int32_t& outSample24) {
     uint32_t* yMem = yPtr_;
     int steps = 0;
 
+#if defined(__clang__) || defined(__GNUC__)
+    static void* const kDispatch[] = {
+        &&L_OP_GENERIC,
+        &&L_OP_NOP,
+        &&L_OP_ALU_ONLY,
+        &&L_OP_MOVE_REG,
+        &&L_OP_MOVE_IMM8,
+        &&L_OP_SINGLE_X,
+        &&L_OP_SINGLE_Y,
+        &&L_OP_DUAL_XY,
+        &&L_OP_MOVE_XR,
+        &&L_OP_MOVE_RY,
+        &&L_OP_TCC,
+        &&L_OP_R_UPDATE,
+        &&L_OP_JMP_IMM12,
+        &&L_OP_JCC_IMM12,
+        &&L_OP_MOVEP_SSI_TX
+    };
+    const DecodedOp* const decBase = dec_;
+    uint16_t rPc = pc_;
+    uint16_t curPc = 0;
+    const DecodedOp* dp = nullptr;
+    auto calcLaStop = [&]() __attribute__((always_inline)) -> uint32_t {
+        return (sr_ & SR_LF) ? uint32_t(la_) : 0xFFFFu;
+    };
+    uint32_t laStop = calcLaStop();
+
+#define NL1_DISPATCH_NO_LOOP() do { \
+    if (NL1_UNLIKELY(steps >= maxSteps)) goto L_EXIT; \
+    curPc = rPc; \
+    rPc = uint16_t(rPc + 1u); \
+    if (NL1_UNLIKELY(curPc >= 512u || repActive_)) goto L_SLOW_FETCH; \
+    dp = &decBase[curPc]; \
+    const void* _tgt = kDispatch[dp->kind]; \
+    __asm__ volatile("" : "+r"(_tgt)); \
+    goto *_tgt; \
+} while (0)
+
+#define NL1_NEXT() do { \
+    ++steps; \
+    if (NL1_UNLIKELY(uint32_t(curPc) == laStop)) goto L_DO_END; \
+    NL1_DISPATCH_NO_LOOP(); \
+} while (0)
+
+    NL1_DISPATCH_NO_LOOP();
+
+L_OP_NOP:
+    NL1_NEXT();
+
+L_OP_ALU_ONLY: {
+    int64_t aluVal = 0; bool aluHasDst = false; bool aluDstIsB = false;
+    execAluFast(dp->alu, aluVal, aluHasDst, aluDstIsB);
+    if (aluHasDst) { if (aluDstIsB) b_ = aluVal; else a_ = aluVal; }
+    NL1_NEXT();
+}
+
+L_OP_DUAL_XY: {
+    const DecodedOp& d = *dp;
+    int64_t aluVal = 0; bool aluHasDst = false; bool aluDstIsB = false;
+    if (d.alu != 0) execAluFast(d.alu, aluVal, aluHasDst, aluDstIsB);
+    const uint16_t addrX = evalDualEA(d.f3, d.f2);
+    const uint16_t addrY = evalDualEA(d.f5, d.f4);
+    const bool wx = (d.f6 & 1u) != 0;
+    const bool wy = (d.f6 & 2u) != 0;
+    uint32_t vx = 0, vy = 0;
+    if (wx) {
+        vx = (addrX < 0xFFC0u) ? xMem[addrX] : readPeriphX(addrX);
+    } else {
+        switch (d.f0) {
+            case 0: vx = x0_; break;
+            case 1: vx = x1_; break;
+            case 2: vx = readAccum24Limited(a_); break;
+            default: vx = readAccum24Limited(b_); break;
+        }
+    }
+    if (wy) {
+        vy = yMem[addrY];
+    } else {
+        switch (d.f1) {
+            case 0: vy = y0_; break;
+            case 1: vy = y1_; break;
+            case 2: vy = readAccum24Limited(a_); break;
+            default: vy = readAccum24Limited(b_); break;
+        }
+    }
+    if (aluHasDst) { if (aluDstIsB) b_ = aluVal; else a_ = aluVal; }
+    if (wx) {
+        switch (d.f0) {
+            case 0: x0_ = vx; break;
+            case 1: x1_ = vx; break;
+            case 2: writeAccum24(a_, vx); break;
+            default: writeAccum24(b_, vx); break;
+        }
+    } else {
+        if (addrX < 0xFFC0u) xMem[addrX] = vx; else writePeriphX(addrX, vx);
+    }
+    if (wy) {
+        switch (d.f1) {
+            case 0: y0_ = vy; break;
+            case 1: y1_ = vy; break;
+            case 2: writeAccum24(a_, vy); break;
+            default: writeAccum24(b_, vy); break;
+        }
+    } else {
+        yMem[addrY] = vy;
+    }
+    NL1_NEXT();
+}
+
+L_OP_SINGLE_X:
+L_OP_SINGLE_Y: {
+    const DecodedOp& d = *dp;
+    int64_t aluVal = 0; bool aluHasDst = false; bool aluDstIsB = false;
+    if (d.alu != 0) execAluFast(d.alu, aluVal, aluHasDst, aluDstIsB);
+    bool usedExt = false; uint32_t immVal = 0;
+    const uint16_t addr = (d.f2 & 1u) ? evalEA(d.f1, usedExt, immVal) : uint16_t(d.f1);
+    const bool isRead = (d.f2 & 2u) != 0;
+    const bool isY = (d.kind == OP_SINGLE_Y);
+    if (isRead) {
+        uint32_t v = isY ? yMem[addr] : ((addr < 0xFFC0u) ? xMem[addr] : readPeriphX(addr));
+        if (aluHasDst) { if (aluDstIsB) b_ = aluVal; else a_ = aluVal; }
+        writeReg6(d.f0, v);
+    } else {
+        uint32_t v = readReg6(d.f0);
+        if (aluHasDst) { if (aluDstIsB) b_ = aluVal; else a_ = aluVal; }
+        if (isY) yMem[addr] = v;
+        else if (addr < 0xFFC0u) xMem[addr] = v;
+        else writePeriphX(addr, v);
+    }
+    laStop = calcLaStop();
+    NL1_NEXT();
+}
+
+L_OP_MOVE_XR: {
+    const DecodedOp& d = *dp;
+    int64_t aluVal = 0; bool aluHasDst = false; bool aluDstIsB = false;
+    if (d.alu != 0) execAluFast(d.alu, aluVal, aluHasDst, aluDstIsB);
+    bool usedExt = false; uint32_t immVal = 0;
+    const uint16_t addr = evalEA(d.f0, usedExt, immVal);
+    const uint32_t v2 = readAccum24Limited(d.f3 ? b_ : a_);
+    if (d.f1) {
+        const uint32_t v1 = (addr < 0xFFC0u) ? xMem[addr] : readPeriphX(addr);
+        if (aluHasDst) { if (aluDstIsB) b_ = aluVal; else a_ = aluVal; }
+        switch (d.f2) {
+            case 0: x0_ = v1; break;
+            case 1: x1_ = v1; break;
+            case 2: writeAccum24(a_, v1); break;
+            default: writeAccum24(b_, v1); break;
+        }
+    } else {
+        uint32_t v1 = 0;
+        switch (d.f2) {
+            case 0: v1 = x0_; break;
+            case 1: v1 = x1_; break;
+            case 2: v1 = readAccum24Limited(a_); break;
+            default: v1 = readAccum24Limited(b_); break;
+        }
+        if (aluHasDst) { if (aluDstIsB) b_ = aluVal; else a_ = aluVal; }
+        if (addr < 0xFFC0u) xMem[addr] = v1; else writePeriphX(addr, v1);
+    }
+    if (d.f4) y1_ = v2; else y0_ = v2;
+    NL1_NEXT();
+}
+
+L_OP_MOVE_RY: {
+    const DecodedOp& d = *dp;
+    int64_t aluVal = 0; bool aluHasDst = false; bool aluDstIsB = false;
+    if (d.alu != 0) execAluFast(d.alu, aluVal, aluHasDst, aluDstIsB);
+    bool usedExt = false; uint32_t immVal = 0;
+    const uint16_t addr = evalEA(d.f0, usedExt, immVal);
+    const uint32_t v1 = readAccum24Limited(d.f3 ? b_ : a_);
+    if (d.f1) {
+        const uint32_t v2 = yMem[addr];
+        if (aluHasDst) { if (aluDstIsB) b_ = aluVal; else a_ = aluVal; }
+        switch (d.f2) {
+            case 0: y0_ = v2; break;
+            case 1: y1_ = v2; break;
+            case 2: writeAccum24(a_, v2); break;
+            default: writeAccum24(b_, v2); break;
+        }
+    } else {
+        uint32_t v2 = 0;
+        switch (d.f2) {
+            case 0: v2 = y0_; break;
+            case 1: v2 = y1_; break;
+            case 2: v2 = readAccum24Limited(a_); break;
+            default: v2 = readAccum24Limited(b_); break;
+        }
+        if (aluHasDst) { if (aluDstIsB) b_ = aluVal; else a_ = aluVal; }
+        yMem[addr] = v2;
+    }
+    if (d.f4) x1_ = v1; else x0_ = v1;
+    NL1_NEXT();
+}
+
+L_OP_MOVE_REG: {
+    const DecodedOp& d = *dp;
+    int64_t aluVal = 0; bool aluHasDst = false; bool aluDstIsB = false;
+    if (d.alu != 0) execAluFast(d.alu, aluVal, aluHasDst, aluDstIsB);
+    uint32_t v = readReg6(d.f0);
+    if (aluHasDst) { if (aluDstIsB) b_ = aluVal; else a_ = aluVal; }
+    writeReg6(d.f1, v);
+    laStop = calcLaStop();
+    NL1_NEXT();
+}
+
+L_OP_MOVE_IMM8: {
+    const DecodedOp& d = *dp;
+    int64_t aluVal = 0; bool aluHasDst = false; bool aluDstIsB = false;
+    if (d.alu != 0) execAluFast(d.alu, aluVal, aluHasDst, aluDstIsB);
+    if (aluHasDst) { if (aluDstIsB) b_ = aluVal; else a_ = aluVal; }
+    uint32_t val = (d.f0 < 16u) ? (uint32_t(d.f1) << 16) : uint32_t(d.f1);
+    writeReg6(d.f0, val);
+    laStop = calcLaStop();
+    NL1_NEXT();
+}
+
+L_OP_TCC: {
+    const DecodedOp& d = *dp;
+    if (testCond(d.f0)) {
+        int64_t srcVal = 0;
+        switch (d.f1) {
+            case 0: srcVal = d.f2 ? a_ : b_; break;
+            case 4: srcVal = int64_t(sext24(x0_)) << 24; break;
+            case 5: srcVal = int64_t(sext24(y0_)) << 24; break;
+            case 6: srcVal = int64_t(sext24(x1_)) << 24; break;
+            case 7: srcVal = int64_t(sext24(y1_)) << 24; break;
+            default: break;
+        }
+        if (d.f2) b_ = srcVal; else a_ = srcVal;
+        if (d.f3) r_[d.f5] = r_[d.f4];
+    }
+    NL1_NEXT();
+}
+
+L_OP_R_UPDATE: {
+    const DecodedOp& d = *dp;
+    int64_t aluVal = 0; bool aluHasDst = false; bool aluDstIsB = false;
+    if (d.alu != 0) execAluFast(d.alu, aluVal, aluHasDst, aluDstIsB);
+    bool usedExt = false; uint32_t immVal = 0;
+    (void)evalEA(d.f0, usedExt, immVal);
+    if (aluHasDst) { if (aluDstIsB) b_ = aluVal; else a_ = aluVal; }
+    NL1_NEXT();
+}
+
+L_OP_JMP_IMM12:
+    rPc = uint16_t(dp->raw & 0x0FFFu);
+    NL1_NEXT();
+
+L_OP_JCC_IMM12:
+    if (testCond(dp->f0)) rPc = uint16_t(dp->raw & 0x0FFFu);
+    NL1_NEXT();
+
+L_OP_MOVEP_SSI_TX: {
+    const uint32_t sv = readAccum24Limited(dp->f0 ? b_ : a_);
+    ssiTxData_ = sext24(sv);
+    ssiTxEmpty_ = false;
+    ssiTxWritten_ = false;
+    pc_ = rPc;
+    if (NL1_UNLIKELY(curPc == la_ && (sr_ & SR_LF))) {
+        if (lc_ > 1) { lc_--; pc_ = ssh_[sp_]; }
+        else {
+            uint16_t d1, d2; stackPop(d1, d2);
+            sr_ = uint16_t((sr_ & ~SR_LF) | (d2 & SR_LF));
+            stackPop(la_, lc_);
+        }
+    }
+    totalInstructions_ += uint64_t(steps + 1);
+    outSample24 = ssiTxData_;
+    return true;
+}
+
+L_OP_GENERIC:
+    pc_ = rPc;
+    execInstruction(dp->raw, false);
+    rPc = pc_;
+    laStop = calcLaStop();
+    if (NL1_UNLIKELY(ssiTxWritten_)) goto L_SSI_RETURN;
+    NL1_NEXT();
+
+L_SLOW_FETCH: {
+    pc_ = rPc;
+    uint32_t op = p[curPc];
+    if (repActive_) {
+        uint16_t cnt = repCount_;
+        repActive_ = false;
+        for (uint16_t k = 0; k < cnt; ++k) {
+            if (k > 0) totalInstructions_++;
+            execInstruction(op, false);
+        }
+    } else {
+        execInstruction(op, false);
+    }
+    rPc = pc_;
+    laStop = calcLaStop();
+    if (NL1_UNLIKELY(ssiTxWritten_)) goto L_SSI_RETURN;
+    NL1_NEXT();
+}
+
+L_DO_END:
+    if ((sr_ & SR_LF) != 0) {
+        if (lc_ > 1) {
+            lc_--;
+            rPc = ssh_[sp_];
+        } else {
+            uint16_t d1, d2;
+            stackPop(d1, d2);
+            sr_ = uint16_t((sr_ & ~SR_LF) | (d2 & SR_LF));
+            stackPop(la_, lc_);
+            laStop = calcLaStop();
+        }
+    }
+    NL1_DISPATCH_NO_LOOP();
+
+L_SSI_RETURN:
+    pc_ = rPc;
+    if (curPc == la_ && (sr_ & SR_LF)) {
+        if (lc_ > 1) { lc_--; pc_ = ssh_[sp_]; }
+        else {
+            uint16_t d1, d2; stackPop(d1, d2);
+            sr_ = uint16_t((sr_ & ~SR_LF) | (d2 & SR_LF));
+            stackPop(la_, lc_);
+        }
+    }
+    totalInstructions_ += uint64_t(steps + 1);
+    outSample24 = consumeSsiTx();
+    return true;
+
+L_EXIT:
+    pc_ = rPc;
+    totalInstructions_ += uint64_t(steps);
+    outSample24 = 0;
+    return false;
+#undef NL1_DISPATCH_NO_LOOP
+#undef NL1_NEXT
+#else
     for (; steps < maxSteps; ++steps) {
         const uint16_t curPc = pc_++;
         if (curPc < 512u && !repActive_) {
@@ -2076,6 +2427,7 @@ bool Dsp56002::runUntilSsiTx(int maxSteps, int32_t& outSample24) {
     totalInstructions_ += uint64_t(steps);
     outSample24 = 0;
     return false;
+#endif
 }
 
 } // namespace nl1
