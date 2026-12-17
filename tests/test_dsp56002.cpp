@@ -203,6 +203,26 @@ int main() {
         CHECK(dsp.x0_ == 0x120000u, "MOVE #$12, X0 loads 8 MSBs");
         dsp.step();
         CHECK(dsp.a_ == (int64_t(-0x800000) << 24), "MOVE #$80, A loads 8 MSBs sign-extended");
+
+        // Wave 3B regressions: MOVE A, L:$10 48-bit saturation; E/U under SR_S0/SR_S1
+        dsp.reset();
+        sendBootWord(0x481000u); // MOVE A, L:$10
+        sendBootWord(0x481000u); // MOVE A, L:$10
+        sendBootWord(0x200003u); // TST A
+        sendBootWord(0x200003u); // TST A
+        dsp.hostWrite(0, 0x08u);
+        dsp.a_ = 0x0123456789ABCDELL; dsp.sr_ = 0x0300u; dsp.step();
+        CHECK(dsp.readX(0x10) == 0x7FFFFFu && dsp.readY(0x10) == 0xFFFFFFu && (dsp.sr_ & nl1::Dsp56002::SR_L) != 0u,
+              "MOVE A, L:$10 saturates positive overflow to $7FFFFF:$FFFFFF");
+        dsp.a_ = -0x0123456789ABCDELL; dsp.sr_ = 0x0300u; dsp.step();
+        CHECK(dsp.readX(0x10) == 0x800000u && dsp.readY(0x10) == 0x000000u && (dsp.sr_ & nl1::Dsp56002::SR_L) != 0u,
+              "MOVE A, L:$10 saturates negative overflow to $800000:$000000");
+        dsp.a_ = 1LL << 46; dsp.sr_ = 0x0300u | nl1::Dsp56002::SR_S0; dsp.step();
+        CHECK((dsp.sr_ & (nl1::Dsp56002::SR_E | nl1::Dsp56002::SR_U)) == nl1::Dsp56002::SR_U,
+              "TST A E/U shifts with SR_S0");
+        dsp.a_ = 1LL << 46; dsp.sr_ = 0x0300u | nl1::Dsp56002::SR_S1; dsp.step();
+        CHECK((dsp.sr_ & (nl1::Dsp56002::SR_E | nl1::Dsp56002::SR_U)) == nl1::Dsp56002::SR_E,
+              "TST A E/U shifts with SR_S1");
     }
 
     std::printf("test_dsp56002: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
