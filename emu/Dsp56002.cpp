@@ -397,8 +397,10 @@ NL1_FORCEINLINE void Dsp56002::updateFlags(int64_t res, bool carry, bool ovf) {
     if (ovf)   f |= SR_V | SR_L;
     if (res == 0) f |= SR_Z;
     if (res < 0)  f |= SR_N;
-    if (uint64_t(res >> 47) + 1ULL > 1ULL) f |= SR_E;
-    uint64_t u = uint64_t(res) >> 46;
+    int64_t v = res;
+    if (NL1_UNLIKELY((f & (SR_S0 | SR_S1)) != 0)) v = (f & SR_S1) ? (v << 1) : (v >> 1);
+    if (uint64_t(v >> 47) + 1ULL > 1ULL) f |= SR_E;
+    uint64_t u = uint64_t(v) >> 46;
     if (((u ^ (u >> 1)) & 1u) == 0) f |= SR_U;
     sr_ = f;
 }
@@ -408,8 +410,10 @@ NL1_FORCEINLINE void Dsp56002::updateFlagsBasic(int64_t res) {
     uint16_t f = uint16_t(sr_ & ~(SR_V | SR_Z | SR_N | SR_U | SR_E));
     f |= (res == 0) ? SR_Z : 0;
     f |= (res < 0)  ? SR_N : 0;
-    f |= (uint64_t(res >> 47) + 1ULL > 1ULL) ? SR_E : 0;
-    uint64_t u = uint64_t(res) >> 46;
+    int64_t v = res;
+    if (NL1_UNLIKELY((f & (SR_S0 | SR_S1)) != 0)) v = (f & SR_S1) ? (v << 1) : (v >> 1);
+    f |= (uint64_t(v >> 47) + 1ULL > 1ULL) ? SR_E : 0;
+    uint64_t u = uint64_t(v) >> 46;
     f |= (((u ^ (u >> 1)) & 1u) == 0) ? SR_U : 0;
     sr_ = f;
 }
@@ -1267,13 +1271,25 @@ inline void Dsp56002::execParallelMove(uint32_t op, bool& writeA, int64_t& valA,
                 }
             } else {
                 uint32_t vx = 0, vy = 0;
+                auto readLim48 = [&](int64_t acc) {
+                    int64_t v = acc;
+                    if (NL1_UNLIKELY((sr_ & (SR_S0 | SR_S1)) != 0)) v = (sr_ & SR_S1) ? (v << 1) : (v >> 1);
+                    if (NL1_UNLIKELY(uint64_t(v >> 47) + 1ULL > 1ULL)) {
+                        sr_ |= SR_L;
+                        if (v >= 0) { vx = 0x7FFFFFu; vy = 0xFFFFFFu; }
+                        else        { vx = 0x800000u; vy = 0x000000u; }
+                        return;
+                    }
+                    vx = uint32_t((v >> 24) & 0xFFFFFFu);
+                    vy = uint32_t(v & 0xFFFFFFu);
+                };
                 switch (lll) {
                     case 0: vx = uint32_t((a_ >> 24) & 0xFFFFFFu); vy = uint32_t(a_ & 0xFFFFFFu); break;
                     case 1: vx = uint32_t((b_ >> 24) & 0xFFFFFFu); vy = uint32_t(b_ & 0xFFFFFFu); break;
                     case 2: vx = x1_; vy = x0_; break;
                     case 3: vx = y1_; vy = y0_; break;
-                    case 4: vx = readAccum24Limited(a_); vy = uint32_t(a_ & 0xFFFFFFu); break;
-                    case 5: vx = readAccum24Limited(b_); vy = uint32_t(b_ & 0xFFFFFFu); break;
+                    case 4: readLim48(a_); break;
+                    case 5: readLim48(b_); break;
                     case 6: vx = readAccum24Limited(a_); vy = readAccum24Limited(b_); break;
                     case 7: vx = readAccum24Limited(b_); vy = readAccum24Limited(a_); break;
                 }
@@ -1989,8 +2005,10 @@ bool Dsp56002::runUntilSsiTx(int maxSteps, int32_t& outSample24) {
         uint16_t f = uint16_t(rSr & ~(SR_V | SR_Z | SR_N | SR_U | SR_E));
         f |= (res == 0) ? SR_Z : 0;
         f |= (res < 0)  ? SR_N : 0;
-        f |= (uint64_t(res >> 47) + 1ULL > 1ULL) ? SR_E : 0;
-        uint64_t u = uint64_t(res) >> 46;
+        int64_t v = res;
+        if (NL1_UNLIKELY((f & (SR_S0 | SR_S1)) != 0)) v = (f & SR_S1) ? (v << 1) : (v >> 1);
+        f |= (uint64_t(v >> 47) + 1ULL > 1ULL) ? SR_E : 0;
+        uint64_t u = uint64_t(v) >> 46;
         f |= (((u ^ (u >> 1)) & 1u) == 0) ? SR_U : 0;
         rSr = f;
     };
@@ -2000,8 +2018,10 @@ bool Dsp56002::runUntilSsiTx(int maxSteps, int32_t& outSample24) {
         if (ovf)   f |= SR_V | SR_L;
         f |= (res == 0) ? SR_Z : 0;
         f |= (res < 0)  ? SR_N : 0;
-        f |= (uint64_t(res >> 47) + 1ULL > 1ULL) ? SR_E : 0;
-        uint64_t u = uint64_t(res) >> 46;
+        int64_t v = res;
+        if (NL1_UNLIKELY((f & (SR_S0 | SR_S1)) != 0)) v = (f & SR_S1) ? (v << 1) : (v >> 1);
+        f |= (uint64_t(v >> 47) + 1ULL > 1ULL) ? SR_E : 0;
+        uint64_t u = uint64_t(v) >> 46;
         f |= (((u ^ (u >> 1)) & 1u) == 0) ? SR_U : 0;
         rSr = f;
     };
