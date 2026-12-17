@@ -559,7 +559,7 @@ int Cpu68331::step() {
                 int32_t disp = int32_t(fetch32());
                 push32(a[eaReg]);
                 a[eaReg] = a[7];
-                a[7] = uint32_t(int32_t(a[7]) + disp);
+                a[7] += uint32_t(disp);
                 cycles = 18;
             } else if ((op & 0xFFC0u) == 0x4800u) {
                 // NBCD
@@ -760,7 +760,7 @@ int Cpu68331::step() {
                 int16_t disp = int16_t(fetch16());
                 push32(a[eaReg]);
                 a[eaReg] = a[7];
-                a[7] = uint32_t(int32_t(a[7]) + int32_t(disp));
+                a[7] += uint32_t(int32_t(disp));
                 cycles = 16;
             } else if ((op & 0xFFF8u) == 0x4E58u) {
                 // UNLK An
