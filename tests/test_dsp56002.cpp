@@ -223,6 +223,45 @@ int main() {
         dsp.a_ = 1LL << 46; dsp.sr_ = 0x0300u | nl1::Dsp56002::SR_S1; dsp.step();
         CHECK((dsp.sr_ & (nl1::Dsp56002::SR_E | nl1::Dsp56002::SR_U)) == nl1::Dsp56002::SR_E,
               "TST A E/U shifts with SR_S1");
+
+        // Wave 4A regressions: ADDL/SUBL shift overflow sets V|L; JSCLR/JSSET (0x0B) jumps/pushes without mutating reg
+        dsp.reset();
+        sendBootWord(0x200012u); // ADDL B, A (A = 2*A + B)
+        sendBootWord(0x200016u); // SUBL B, A (A = 2*A - B)
+        sendBootWord(0x0BC420u); // JSSET #0, X0, $0020 (taken -> pushes PC=4, SR)
+        sendBootWord(0x000020u);
+        sendBootWord(0x0BC400u); // JSCLR #0, X0, $0030 (not taken -> consumes target, PC=6)
+        sendBootWord(0x000030u);
+        sendBootWord(0x0B1080u); // JSCLR #0, X:$10, $0040 (taken when X:$10 bit0=0)
+        sendBootWord(0x000040u);
+        sendBootWord(0x0B10A0u); // JSSET #0, X:$10, $0050 (not taken when X:$10 bit0=0)
+        sendBootWord(0x000050u);
+        dsp.writeP(0x0020u, 0x00000Cu); // RTS
+        dsp.writeP(0x0040u, 0x00000Cu); // RTS
+        dsp.hostWrite(0, 0x08u);
+        dsp.a_ = 0x0040000000000000LL; dsp.b_ = 0; dsp.sr_ = 0x0300u; dsp.step();
+        CHECK(dsp.a_ == -0x0080000000000000LL &&
+              (dsp.sr_ & (nl1::Dsp56002::SR_V | nl1::Dsp56002::SR_L)) == (nl1::Dsp56002::SR_V | nl1::Dsp56002::SR_L),
+              "ADDL B, A sets V|L on intermediate left-shift overflow (+2^54)");
+        dsp.a_ = -0x0040000000000001LL; dsp.b_ = 0; dsp.sr_ = 0x0300u; dsp.step();
+        CHECK((dsp.sr_ & (nl1::Dsp56002::SR_V | nl1::Dsp56002::SR_L)) == (nl1::Dsp56002::SR_V | nl1::Dsp56002::SR_L),
+              "SUBL B, A sets V|L on intermediate left-shift overflow (-2^54-1)");
+        dsp.x0_ = 0x000001u; dsp.sr_ = 0x0300u;
+        dsp.step(); // JSSET #0, X0, $0020 (taken)
+        CHECK(dsp.pc_ == 0x0020u && dsp.x0_ == 0x000001u && (dsp.sr_ & nl1::Dsp56002::SR_C) == 0u,
+              "JSSET #0, X0 taken jumps without mutating X0 or SR_C");
+        dsp.step(); // RTS -> 0x0004
+        CHECK(dsp.pc_ == 0x0004u, "JSSET #0, X0 pushed return address after target word");
+        dsp.step(); // JSCLR #0, X0, $0030 (not taken)
+        CHECK(dsp.pc_ == 0x0006u && dsp.x0_ == 0x000001u && (dsp.sr_ & nl1::Dsp56002::SR_C) == 0u,
+              "JSCLR #0, X0 not taken consumes target word without toggling X0 or SR_C");
+        dsp.writeX(0x0010u, 0x000002u);
+        dsp.step(); // JSCLR #0, X:$10, $0040 (taken)
+        CHECK(dsp.pc_ == 0x0040u, "JSCLR #0, X:$10 taken jumps to target");
+        dsp.step(); // RTS -> 0x0008
+        CHECK(dsp.pc_ == 0x0008u, "JSCLR #0, X:$10 pushed return address");
+        dsp.step(); // JSSET #0, X:$10, $0050 (not taken)
+        CHECK(dsp.pc_ == 0x000Au, "JSSET #0, X:$10 not taken consumes target word");
     }
 
     std::printf("test_dsp56002: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);

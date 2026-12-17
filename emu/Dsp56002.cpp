@@ -825,10 +825,11 @@ inline void Dsp56002::execAlu(uint8_t b, int64_t& outVal, bool& hasDst, bool& ds
                     return;
                 }
                 case 0x12: { // ADDL S, D: D = (D << 1) + S
-                    int64_t dl = sext56(dstAcc << 1);
+                    int64_t rawDl = static_cast<int64_t>(static_cast<uint64_t>(dstAcc) << 1);
+                    int64_t dl = sext56(rawDl);
                     int64_t res = sext56(dl + srcAcc);
                     bool carry = (((uint64_t(dl) & 0x00FFFFFFFFFFFFFFULL) + (uint64_t(srcAcc) & 0x00FFFFFFFFFFFFFFULL)) >> 56) != 0;
-                    bool ovf = ((~(dl ^ srcAcc) & (dl ^ res)) & (1LL << 55)) != 0;
+                    bool ovf = (dl != rawDl) || (((~(dl ^ srcAcc) & (dl ^ res)) & (1LL << 55)) != 0);
                     outVal = res; hasDst = true;
                     updateFlags(res, carry, ovf);
                     return;
@@ -860,10 +861,11 @@ inline void Dsp56002::execAlu(uint8_t b, int64_t& outVal, bool& hasDst, bool& ds
                     return;
                 }
                 case 0x16: { // SUBL S, D: D = (D << 1) - S
-                    int64_t dl = sext56(dstAcc << 1);
+                    int64_t rawDl = static_cast<int64_t>(static_cast<uint64_t>(dstAcc) << 1);
+                    int64_t dl = sext56(rawDl);
                     int64_t res = sext56(dl - srcAcc);
                     bool carry = ((uint64_t(dl) & 0x00FFFFFFFFFFFFFFULL) < (uint64_t(srcAcc) & 0x00FFFFFFFFFFFFFFULL));
-                    bool ovf = (((dl ^ srcAcc) & (dl ^ res)) & (1LL << 55)) != 0;
+                    bool ovf = (dl != rawDl) || (((dl ^ srcAcc) & (dl ^ res)) & (1LL << 55)) != 0;
                     outVal = res; hasDst = true;
                     updateFlags(res, carry, ovf);
                     return;
@@ -1640,13 +1642,14 @@ inline void Dsp56002::execInstruction(uint32_t op, bool inFastInt) {
             uint8_t bitNum = uint8_t(op & 0x1Fu);
             uint32_t bitMask = 1u << bitNum;
 
-            // JCLR / JSET (0x0A); register form has bit 6 == 0 (bit 6 == 1 is BCLR/BSET #n, D)
-            if (hi8 == 0x0A && ((op & 0x000080u) != 0 || (op & 0x00C0C0u) == 0x00C000u)) {
+            // JCLR / JSET (0x0A) and JSCLR / JSSET (0x0B); register form has bit 6 == 0 (bit 6 == 1 is BCLR/BSET/BCHG/BTST #n, D)
+            if ((hi8 == 0x0A || hi8 == 0x0B) &&
+                (((op & 0x00C000u) != 0x00C000u && (op & 0x000080u) != 0) || (op & 0x00C0C0u) == 0x00C000u)) {
                 bool isJset = (op & 0x000020u) != 0;
                 uint16_t target = uint16_t(pMem_[pc_++] & 0xFFFFu);
                 uint32_t val = 0;
                 if ((op & 0x00C000u) == 0x00C000u && !(op & 0x000080u)) {
-                    // Register JCLR/JSET #b, D, xxxx (e.g. 0x0ACF00 = JCLR #0, B, $0050)
+                    // Register JCLR/JSET/JSCLR/JSSET #b, D, xxxx (e.g. 0x0ACF00 = JCLR #0, B, $0050)
                     val = readReg6(uint8_t((op >> 8) & 0x3Fu));
                 } else if ((op & 0x00C000u) == 0x008000u) {
                     // Peripheral pp: 0xFFC0 | bits 13..8
@@ -1665,7 +1668,10 @@ inline void Dsp56002::execInstruction(uint32_t op, bool inFastInt) {
                     val = isY ? readMemY(addr) : readMemX(addr);
                 }
                 bool bitIsSet = (val & bitMask) != 0;
-                if (bitIsSet == isJset) pc_ = target;
+                if (bitIsSet == isJset) {
+                    if (hi8 == 0x0B) stackPush(pc_, sr_);
+                    pc_ = target;
+                }
                 return;
             }
 
