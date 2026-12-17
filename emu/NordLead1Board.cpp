@@ -30,6 +30,7 @@ NordLead1Board::NordLead1Board()
     adcRaw_[ADC_GAIN]         = 220;
     adcRaw_[ADC_FILT_FREQ]    = 200;
     adcRaw_[ADC_FILT_RES]     = 0;
+    updateReconFilter();
 }
 
 NordLead1Board::NordLead1Board(const NordLead1Board& other)
@@ -53,6 +54,9 @@ NordLead1Board::NordLead1Board(const NordLead1Board& other)
     std::memcpy(displayDigits_, other.displayDigits_, sizeof(displayDigits_));
     std::memcpy(histL_, other.histL_, sizeof(histL_));
     std::memcpy(histR_, other.histR_, sizeof(histR_));
+    std::memcpy(reconL_, other.reconL_, sizeof(reconL_));
+    std::memcpy(reconR_, other.reconR_, sizeof(reconR_));
+    reconActive_ = other.reconActive_;
     Cpu68331::Bus bus{};
     bus.ctx = this;
     bus.read8   = &NordLead1Board::busRead8;
@@ -135,6 +139,7 @@ void NordLead1Board::reset() {
     cpuSubCounter_ = 0;
     std::memset(histL_, 0, sizeof(histL_));
     std::memset(histR_, 0, sizeof(histR_));
+    for (int i = 0; i < 2; ++i) { reconL_[i].reset(); reconR_[i].reset(); }
     dcX1L_ = dcY1L_ = 0.0f;
     dcX1R_ = dcY1R_ = 0.0f;
 
@@ -143,9 +148,42 @@ void NordLead1Board::reset() {
     }
 }
 
+void NordLead1Board::updateReconFilter() {
+    reconActive_ = (hostSampleRate_ < nativeDspRateHz_ - 1.0);
+    if (reconActive_) {
+        constexpr double kTwoPi = 6.28318530717958647692;
+        const double fc = std::clamp(std::min(hostSampleRate_ * 0.43, nativeDspRateHz_ * 0.45), 100.0, nativeDspRateHz_ * 0.45);
+        const double w = kTwoPi * fc / nativeDspRateHz_;
+        const double cw = std::cos(w), sw = std::sin(w);
+        static constexpr double kQs[2] = { 0.541196100146197, 1.3065629648763766 };
+        for (int i = 0; i < 2; ++i) {
+            const double al = sw / (2.0 * kQs[i]);
+            const double ia = 1.0 / (1.0 + al);
+            const float b0 = float((1.0 - cw) * 0.5 * ia);
+            const float b1 = float((1.0 - cw) * ia);
+            const float a1 = float(-2.0 * cw * ia);
+            const float a2 = float((1.0 - al) * ia);
+            reconL_[i].b0 = reconR_[i].b0 = b0;
+            reconL_[i].b1 = reconR_[i].b1 = b1;
+            reconL_[i].b2 = reconR_[i].b2 = b0;
+            reconL_[i].a1 = reconR_[i].a1 = a1;
+            reconL_[i].a2 = reconR_[i].a2 = a2;
+        }
+    }
+    for (int i = 0; i < 2; ++i) { reconL_[i].reset(); reconR_[i].reset(); }
+}
+
 void NordLead1Board::setHostSampleRate(double hostRateHz) {
     if (hostRateHz >= 8000.0 && hostRateHz <= 384000.0) {
         hostSampleRate_ = hostRateHz;
+        updateReconFilter();
+    }
+}
+
+void NordLead1Board::setNativeDspRate(double dspRateHz) {
+    if (dspRateHz >= 1000.0 && dspRateHz <= 1000000.0) {
+        nativeDspRateHz_ = dspRateHz;
+        updateReconFilter();
     }
 }
 
@@ -705,7 +743,8 @@ void NordLead1Board::fastBoot() {
 }
 
 void NordLead1Board::renderAudio(float* outLeft, float* outRight, int numFrames) {
-    if (!romLoaded_ || numFrames <= 0) {
+    if (numFrames <= 0) return;
+    if (!romLoaded_) {
         if (outLeft) std::memset(outLeft, 0, sizeof(float) * size_t(numFrames));
         if (outRight) std::memset(outRight, 0, sizeof(float) * size_t(numFrames));
         return;
@@ -713,10 +752,11 @@ void NordLead1Board::renderAudio(float* outLeft, float* outRight, int numFrames)
 
     // Scale 24-bit signed DAC output [-8388608, +8388607] -> float [-1, +1]
     constexpr float kInv24 = 1.0f / 8388608.0f;
-    // Gentle 5 Hz DC blocker to remove Clavia's 0x000555 DAC anti-mute bias (~0.00016)
-    const float dcR = 1.0f - (31.4159265f / float(hostSampleRate_));
+    // Gentle SR-invariant 5 Hz DC blocker to remove Clavia's 0x000555 DAC anti-mute bias (~0.00016)
+    const float dcR = float(std::exp(-31.4159265358979323846 / hostSampleRate_));
 
     const double stepRatio = nativeDspRateHz_ / hostSampleRate_;
+    const bool useRecon = reconActive_;
 
     for (int i = 0; i < numFrames; ++i) {
         resamplePhase_ += stepRatio;
@@ -724,10 +764,16 @@ void NordLead1Board::renderAudio(float* outLeft, float* outRight, int numFrames)
             resamplePhase_ -= 1.0;
             int32_t l24 = 0, r24 = 0;
             stepNativeSample(l24, r24);
+            float nl = float(l24) * kInv24;
+            float nr = float(r24) * kInv24;
+            if (useRecon) {
+                nl = reconL_[1].process(reconL_[0].process(nl));
+                nr = reconR_[1].process(reconR_[0].process(nr));
+            }
             histL_[0] = histL_[1]; histL_[1] = histL_[2]; histL_[2] = histL_[3];
-            histL_[3] = float(l24) * kInv24;
+            histL_[3] = nl;
             histR_[0] = histR_[1]; histR_[1] = histR_[2]; histR_[2] = histR_[3];
-            histR_[3] = float(r24) * kInv24;
+            histR_[3] = nr;
         }
 
         // 4-point cubic Hermite interpolation
@@ -743,10 +789,12 @@ void NordLead1Board::renderAudio(float* outLeft, float* outRight, int numFrames)
         float sl = hermite(histL_, t);
         float sr = hermite(histR_, t);
 
-        // Strip DC bias
+        // Strip DC bias (with denormal flush)
         float yl = sl - dcX1L_ + dcR * dcY1L_;
+        if (yl > -1e-20f && yl < 1e-20f) yl = 0.0f;
         dcX1L_ = sl; dcY1L_ = yl;
         float yr = sr - dcX1R_ + dcR * dcY1R_;
+        if (yr > -1e-20f && yr < 1e-20f) yr = 0.0f;
         dcX1R_ = sr; dcY1R_ = yr;
 
         if (outLeft)  outLeft[i]  = yl;

@@ -80,7 +80,7 @@ public:
 
     // Configure host output sample rate (e.g. 44100, 48000, 96000 Hz)
     void setHostSampleRate(double hostRateHz);
-    void setNativeDspRate(double dspRateHz) { nativeDspRateHz_ = dspRateHz; }
+    void setNativeDspRate(double dspRateHz);
     double getNativeDspRate() const { return nativeDspRateHz_; }
 
     // Step the entire hardware board to produce `numFrames` stereo audio samples at hostRateHz
@@ -216,6 +216,23 @@ private:
     double pitCycleAccum_ = 0.0;
     double resamplePhase_ = 0.0;
     uint32_t cpuSubCounter_ = 0;
+    // 4-pole Butterworth anti-aliasing reconstruction filter (native DSP rate -> host rate)
+    struct Bq2 {
+        float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f, a1 = 0.0f, a2 = 0.0f, z1 = 0.0f, z2 = 0.0f;
+        void reset() noexcept { z1 = z2 = 0.0f; }
+        inline float process(float x) noexcept {
+            float y = b0 * x + z1;
+            z1 = b1 * x - a1 * y + z2;
+            z2 = b2 * x - a2 * y;
+            if (z1 > -1e-20f && z1 < 1e-20f) z1 = 0.0f;
+            if (z2 > -1e-20f && z2 < 1e-20f) z2 = 0.0f;
+            return y;
+        }
+    };
+    Bq2 reconL_[2]{};
+    Bq2 reconR_[2]{};
+    bool reconActive_ = false;
+    void updateReconFilter();
     // 4-point Hermite resampler history (stereo)
     float histL_[4]{};
     float histR_[4]{};

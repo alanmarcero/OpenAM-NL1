@@ -3,6 +3,20 @@
 #include <cmath>
 #include <cstring>
 
+#if defined(_MSC_VER)
+#define NL1_FORCEINLINE __forceinline
+#elif defined(__GNUC__) || defined(__clang__)
+#define NL1_FORCEINLINE __attribute__((always_inline)) inline
+#else
+#define NL1_FORCEINLINE inline
+#endif
+
+#if defined(__GNUC__) || defined(__clang__)
+#define NL1_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+#define NL1_UNLIKELY(x) (x)
+#endif
+
 namespace nl1 {
 
 Dsp56002::Dsp56002()
@@ -287,8 +301,8 @@ void Dsp56002::decodeSlot(uint16_t addr, uint32_t op) {
             d.f0 = uint8_t((op >> 13) & 0x1Fu); // src
             d.f1 = uint8_t((op >> 8) & 0x1Fu);  // dst
         } else {
-            d.kind = OP_GENERIC;
-            d.alu = 0;
+            d.kind = OP_R_UPDATE;
+            d.f0 = uint8_t((op >> 8) & 0x1Fu);
         }
     } else if (top4 == 0x1u) {
         uint8_t mmrrr = uint8_t((op >> 8) & 0x3Fu);
@@ -319,6 +333,17 @@ void Dsp56002::decodeSlot(uint16_t addr, uint32_t op) {
         d.f3 = uint8_t((op & 0x010000u) ? 1u : 0u); // hasRMove (hi8==0x03)
         d.f4 = uint8_t((op >> 8) & 7u);    // ttt
         d.f5 = uint8_t(op & 7u);           // TTT
+    } else if ((op & 0xFF0000u) == 0x0C0000u) {
+        d.kind = OP_JMP_IMM12;
+        d.alu = 0;
+    } else if ((op & 0xFF0000u) == 0x0E0000u) {
+        d.kind = OP_JCC_IMM12;
+        d.alu = 0;
+        d.f0 = uint8_t((op >> 12) & 0xFu);
+    } else if (op == 0x08CE2Fu || op == 0x08CF2Fu) {
+        d.kind = OP_MOVEP_SSI_TX;
+        d.alu = 0;
+        d.f0 = (op == 0x08CF2Fu) ? 1u : 0u;
     } else {
         d.kind = OP_GENERIC;
         d.alu = 0;
@@ -326,52 +351,49 @@ void Dsp56002::decodeSlot(uint16_t addr, uint32_t op) {
     dec_[addr] = d;
 }
 
-inline uint32_t Dsp56002::readAccum24Limited(int64_t acc) {
-    // Scaling mode S1:S0 (SR bits 11:10) — fast path when S1:S0 == 0 (always 0 in Nord Lead 1)
+NL1_FORCEINLINE uint32_t Dsp56002::readAccum24Limited(int64_t acc) {
+    // Scaling mode S1:S0 (SR bits 11:10) — fast path when S1:S0 == 0
     int64_t v = acc;
-    if ((sr_ & (SR_S0 | SR_S1)) != 0) {
+    if (NL1_UNLIKELY((sr_ & (SR_S0 | SR_S1)) != 0)) {
         if (sr_ & SR_S1) v >>= 1;
         else v <<= 1;
     }
 
-    int64_t top9 = v >> 47; // Bits 55..47 must all be 0 or all be -1 if in range
-    if (top9 != 0 && top9 != -1) {
+    if (NL1_UNLIKELY(uint64_t(v >> 47) + 1ULL > 1ULL)) {
         sr_ |= SR_L;
         return (v >= 0) ? 0x7FFFFFu : 0x800000u;
     }
     return uint32_t((v >> 24) & 0xFFFFFFu);
 }
 
-inline void Dsp56002::writeAccum24(int64_t& acc, uint32_t v) {
+NL1_FORCEINLINE void Dsp56002::writeAccum24(int64_t& acc, uint32_t v) {
     acc = int64_t(sext24(v)) << 24; // Sign-extends into A2, places in A1, zeroes A0
 }
 
-inline void Dsp56002::updateFlags(int64_t res, bool carry, bool ovf) {
+NL1_FORCEINLINE void Dsp56002::updateFlags(int64_t res, bool carry, bool ovf) {
     uint16_t f = uint16_t(sr_ & ~(SR_C | SR_V | SR_Z | SR_N | SR_U | SR_E));
     if (carry) f |= SR_C;
     if (ovf)   f |= SR_V | SR_L;
     if (res == 0) f |= SR_Z;
     if (res < 0)  f |= SR_N;
-    int64_t top9 = res >> 47;
-    if (top9 != 0 && top9 != -1) f |= SR_E;
+    if (uint64_t(res >> 47) + 1ULL > 1ULL) f |= SR_E;
     uint64_t u = uint64_t(res) >> 46;
     if (((u ^ (u >> 1)) & 1u) == 0) f |= SR_U;
     sr_ = f;
 }
 
-inline void Dsp56002::updateFlagsBasic(int64_t res) {
+NL1_FORCEINLINE void Dsp56002::updateFlagsBasic(int64_t res) {
     // Branchless CCR update: keeps C unchanged; updates V(0), Z, N, U, E
     uint16_t f = uint16_t(sr_ & ~(SR_V | SR_Z | SR_N | SR_U | SR_E));
     f |= (res == 0) ? SR_Z : 0;
     f |= (res < 0)  ? SR_N : 0;
-    int64_t top9 = res >> 47;
-    f |= (top9 != 0 && top9 != -1) ? SR_E : 0;
+    f |= (uint64_t(res >> 47) + 1ULL > 1ULL) ? SR_E : 0;
     uint64_t u = uint64_t(res) >> 46;
     f |= (((u ^ (u >> 1)) & 1u) == 0) ? SR_U : 0;
     sr_ = f;
 }
 
-bool Dsp56002::testCond(uint8_t cc) const {
+NL1_FORCEINLINE bool Dsp56002::testCond(uint8_t cc) const {
     const bool c = (sr_ & SR_C) != 0;
     const bool v = (sr_ & SR_V) != 0;
     const bool z = (sr_ & SR_Z) != 0;
@@ -486,7 +508,7 @@ inline uint16_t Dsp56002::evalEA(uint8_t mmrrr, bool& usedExt, uint32_t& immVal)
     return addr;
 }
 
-inline uint16_t Dsp56002::evalDualEA(uint8_t mm, uint8_t r) {
+NL1_FORCEINLINE uint16_t Dsp56002::evalDualEA(uint8_t mm, uint8_t r) {
     uint16_t addr = r_[r];
     if (mm == 3u) { // (Rn)+ (most frequent!)
         const int32_t modSize = mSize_[r];
@@ -514,8 +536,8 @@ inline uint32_t Dsp56002::readReg6(uint8_t reg) {
         case 0x07: return y1_;
         case 0x08: return uint32_t(a_ & 0xFFFFFFu);          // A0
         case 0x09: return uint32_t(b_ & 0xFFFFFFu);          // B0
-        case 0x0A: return uint32_t((a_ >> 48) & 0xFFu);      // A2 (sign-ext in 24b? DSP56k puts A2 in low 8 bits sign-extended)
-        case 0x0B: return uint32_t((b_ >> 48) & 0xFFu);      // B2
+        case 0x0A: return uint32_t(int32_t(int8_t((a_ >> 48) & 0xFFu))) & 0xFFFFFFu; // A2 sign-extended on 24-bit bus
+        case 0x0B: return uint32_t(int32_t(int8_t((b_ >> 48) & 0xFFu))) & 0xFFFFFFu; // B2 sign-extended on 24-bit bus
         case 0x0C: return uint32_t((a_ >> 24) & 0xFFFFFFu);  // A1 (unlimited!)
         case 0x0D: return uint32_t((b_ >> 24) & 0xFFFFFFu);  // B1 (unlimited!)
         case 0x0E: return readAccum24Limited(a_);            // A (limited!)
@@ -1027,6 +1049,7 @@ inline void Dsp56002::execAlu(uint8_t b, int64_t& outVal, bool& hasDst, bool& ds
         if (b & 0x04u) prod = -prod; // Negative sign (-)
 
         int64_t res = 0;
+        bool ovf = false;
         uint8_t op2 = uint8_t(b & 3u);
         if (op2 == 0) { // MPY
             res = sext56(prod);
@@ -1036,14 +1059,20 @@ inline void Dsp56002::execAlu(uint8_t b, int64_t& outVal, bool& hasDst, bool& ds
             res = sext56(res & ~0xFFFFFFLL);
         } else if (op2 == 2) { // MAC
             res = sext56(dstAcc + prod);
+            ovf = ((~(dstAcc ^ prod) & (dstAcc ^ res)) & (1LL << 55)) != 0;
         } else { // MACR
-            res = sext56(dstAcc + prod) + 0x000000800000LL;
+            int64_t sum = sext56(dstAcc + prod);
+            ovf = ((~(dstAcc ^ prod) & (dstAcc ^ sum)) & (1LL << 55)) != 0;
+            res = sum + 0x000000800000LL;
             if ((res & 0xFFFFFFLL) == 0) res &= ~0x000001000000LL;
-            res = sext56(res & ~0xFFFFFFLL);
+            int64_t r2 = sext56(res & ~0xFFFFFFLL);
+            if (((~(sum ^ 0x000000800000LL) & (sum ^ r2)) & (1LL << 55)) != 0) ovf = true;
+            res = r2;
         }
         outVal = res;
         hasDst = true;
         updateFlagsBasic(res);
+        if (NL1_UNLIKELY(ovf)) sr_ |= SR_V | SR_L;
     }
 }
 
@@ -1525,8 +1554,8 @@ inline void Dsp56002::execInstruction(uint32_t op, bool inFastInt) {
             uint8_t bitNum = uint8_t(op & 0x1Fu);
             uint32_t bitMask = 1u << bitNum;
 
-            // JCLR / JSET (0x0A)
-            if (hi8 == 0x0A && ((op & 0x000080u) != 0 || (op & 0x00C000u) == 0x00C000u)) {
+            // JCLR / JSET (0x0A); register form has bit 6 == 0 (bit 6 == 1 is BCLR/BSET #n, D)
+            if (hi8 == 0x0A && ((op & 0x000080u) != 0 || (op & 0x00C0C0u) == 0x00C000u)) {
                 bool isJset = (op & 0x000020u) != 0;
                 uint16_t target = uint16_t(pMem_[pc_++] & 0xFFFFu);
                 uint32_t val = 0;
@@ -1682,42 +1711,92 @@ int Dsp56002::step() {
     return 1;
 }
 
-inline void Dsp56002::execAluFast(uint8_t b, int64_t& outVal, bool& hasDst, bool& dstIsB) {
+NL1_FORCEINLINE void Dsp56002::execAluFast(uint8_t b, int64_t& outVal, bool& hasDst, bool& dstIsB) {
     dstIsB = (b & 0x08u) != 0;
     if (b & 0x80u) {
-        // Fast path for MPY / MPYR / MAC / MACR (>50% of all ALU instructions!)
-        int32_t s1 = 0, s2 = 0;
-        switch ((b >> 4) & 7u) {
-            case 0: s1 = sext24(x0_); s2 = s1; break;
-            case 1: s1 = sext24(y0_); s2 = s1; break;
-            case 2: s1 = sext24(x1_); s2 = sext24(x0_); break;
-            case 3: s1 = sext24(y1_); s2 = sext24(y0_); break;
-            case 4: s1 = sext24(x0_); s2 = sext24(y1_); break;
-            case 5: s1 = sext24(y0_); s2 = sext24(x0_); break;
-            case 6: s1 = sext24(x1_); s2 = sext24(y0_); break;
-            default: s1 = sext24(y1_); s2 = sext24(x1_); break;
-        }
+        // Fast path for MPY / MPYR / MAC / MACR
+        const uint32_t xy[4] = { x0_, x1_, y0_, y1_ };
+        static constexpr uint8_t kS1[8] = { 0, 2, 1, 3, 0, 2, 1, 3 };
+        static constexpr uint8_t kS2[8] = { 0, 2, 0, 2, 3, 0, 2, 1 };
+        const uint8_t q = uint8_t((b >> 4) & 7u);
+        const int32_t s1 = sext24(xy[kS1[q]]);
+        const int32_t s2 = sext24(xy[kS2[q]]);
         int64_t prod = (int64_t(s1) * int64_t(s2)) << 1;
         if (b & 0x04u) prod = -prod;
-        int64_t res;
-        switch (b & 3u) {
-            case 0: res = sext56(prod); break;
-            case 1:
-                res = prod + 0x000000800000LL;
-                if ((res & 0xFFFFFFLL) == 0) res &= ~0x000001000000LL;
-                res = sext56(res & ~0xFFFFFFLL);
-                break;
-            case 2: res = sext56((dstIsB ? b_ : a_) + prod); break;
-            default:
-                res = sext56((dstIsB ? b_ : a_) + prod) + 0x000000800000LL;
-                if ((res & 0xFFFFFFLL) == 0) res &= ~0x000001000000LL;
-                res = sext56(res & ~0xFFFFFFLL);
-                break;
+        const int64_t acc = dstIsB ? b_ : a_;
+        const bool isMac = (b & 2u) != 0;
+        const bool isRnd = (b & 1u) != 0;
+        const int64_t sum = isMac ? (acc + prod) : prod;
+        int64_t res = sext56(sum);
+        bool ovf = isMac && (((~(acc ^ prod) & (acc ^ res)) & (1LL << 55)) != 0);
+        if (isRnd) {
+            int64_t r1 = res + 0x000000800000LL;
+            if ((r1 & 0xFFFFFFLL) == 0) r1 &= ~0x000001000000LL;
+            const int64_t r2 = sext56(r1 & ~0xFFFFFFLL);
+            if (((~(res ^ 0x000000800000LL) & (res ^ r2)) & (1LL << 55)) != 0) ovf = true;
+            res = r2;
         }
         outVal = res;
         hasDst = true;
         updateFlagsBasic(res);
+        if (NL1_UNLIKELY(ovf)) sr_ |= SR_V | SR_L;
         return;
+    }
+    const int64_t dstAcc = dstIsB ? b_ : a_;
+    if (b & 0x40u) {
+        const uint32_t xy[4] = { x0_, y0_, x1_, y1_ };
+        const uint32_t s24 = xy[(b >> 4) & 3u];
+        const int64_t s56 = int64_t(sext24(s24)) << 24;
+        switch (b & 7u) {
+            case 0: { // ADD J, D
+                const int64_t res = sext56(dstAcc + s56);
+                const bool carry = (((uint64_t(dstAcc) & 0x00FFFFFFFFFFFFFFULL) + (uint64_t(s56) & 0x00FFFFFFFFFFFFFFULL)) >> 56) != 0;
+                const bool ovf = ((~(dstAcc ^ s56) & (dstAcc ^ res)) & (1LL << 55)) != 0;
+                outVal = res; hasDst = true; updateFlags(res, carry, ovf); return;
+            }
+            case 1: outVal = s56; hasDst = true; return; // TFR J, D
+            case 4: { // SUB J, D
+                const int64_t res = sext56(dstAcc - s56);
+                const bool carry = (uint64_t(dstAcc & 0x00FFFFFFFFFFFFFFULL) < uint64_t(s56 & 0x00FFFFFFFFFFFFFFULL));
+                const bool ovf = (((dstAcc ^ s56) & (dstAcc ^ res)) & (1LL << 55)) != 0;
+                outVal = res; hasDst = true; updateFlags(res, carry, ovf); return;
+            }
+            case 5: { // CMP J, D
+                const int64_t res = sext56(dstAcc - s56);
+                const bool carry = (uint64_t(dstAcc & 0x00FFFFFFFFFFFFFFULL) < uint64_t(s56 & 0x00FFFFFFFFFFFFFFULL));
+                const bool ovf = (((dstAcc ^ s56) & (dstAcc ^ res)) & (1LL << 55)) != 0;
+                updateFlags(res, carry, ovf); return;
+            }
+            default: break;
+        }
+    } else {
+        const int64_t srcAcc = dstIsB ? a_ : b_;
+        switch (b & 0x37u) {
+            case 0x01: outVal = srcAcc; hasDst = true; return; // TFR S, D
+            case 0x03: updateFlags(dstAcc, false, false); return; // TST D
+            case 0x05: { // CMP S, D
+                const int64_t res = sext56(dstAcc - srcAcc);
+                const bool carry = (uint64_t(dstAcc & 0x00FFFFFFFFFFFFFFULL) < uint64_t(srcAcc & 0x00FFFFFFFFFFFFFFULL));
+                const bool ovf = (((dstAcc ^ srcAcc) & (dstAcc ^ res)) & (1LL << 55)) != 0;
+                updateFlags(res, carry, ovf); return;
+            }
+            case 0x10: { // ADD S, D
+                const int64_t res = sext56(dstAcc + srcAcc);
+                const bool carry = (((uint64_t(dstAcc) & 0x00FFFFFFFFFFFFFFULL) + (uint64_t(srcAcc) & 0x00FFFFFFFFFFFFFFULL)) >> 56) != 0;
+                const bool ovf = ((~(dstAcc ^ srcAcc) & (dstAcc ^ res)) & (1LL << 55)) != 0;
+                outVal = res; hasDst = true; updateFlags(res, carry, ovf); return;
+            }
+            case 0x13: outVal = 0; hasDst = true; updateFlagsBasic(0); return; // CLR D
+            case 0x14: { // SUB S, D
+                const int64_t res = sext56(dstAcc - srcAcc);
+                const bool carry = (uint64_t(dstAcc & 0x00FFFFFFFFFFFFFFULL) < uint64_t(srcAcc & 0x00FFFFFFFFFFFFFFULL));
+                const bool ovf = (((dstAcc ^ srcAcc) & (dstAcc ^ res)) & (1LL << 55)) != 0;
+                outVal = res; hasDst = true; updateFlags(res, carry, ovf); return;
+            }
+            case 0x22: { const int64_t res = dstAcc >> 1; outVal = res; hasDst = true; updateFlags(res, (dstAcc & 1LL) != 0, false); return; }
+            case 0x32: { const int64_t res = sext56(dstAcc << 1); outVal = res; hasDst = true; updateFlags(res, dstAcc < 0, (dstAcc < 0) != (res < 0)); return; }
+            default: break;
+        }
     }
     execAluSlow(b, outVal, hasDst, dstIsB);
 }
@@ -1909,6 +1988,35 @@ bool Dsp56002::runUntilSsiTx(int maxSteps, int32_t& outSample24) {
                     }
                     break;
                 }
+                case OP_R_UPDATE: {
+                    bool usedExt = false; uint32_t immVal = 0;
+                    (void)evalEA(d.f0, usedExt, immVal);
+                    if (aluHasDst) { if (aluDstIsB) b_ = aluVal; else a_ = aluVal; }
+                    break;
+                }
+                case OP_JMP_IMM12:
+                    pc_ = uint16_t(d.raw & 0x0FFFu);
+                    break;
+                case OP_JCC_IMM12:
+                    if (testCond(d.f0)) pc_ = uint16_t(d.raw & 0x0FFFu);
+                    break;
+                case OP_MOVEP_SSI_TX: {
+                    const uint32_t sv = readAccum24Limited(d.f0 ? b_ : a_);
+                    ssiTxData_ = sext24(sv);
+                    ssiTxEmpty_ = false;
+                    ssiTxWritten_ = false;
+                    if (NL1_UNLIKELY(curPc == la_ && (sr_ & SR_LF))) {
+                        if (lc_ > 1) { lc_--; pc_ = ssh_[sp_]; }
+                        else {
+                            uint16_t d1, d2; stackPop(d1, d2);
+                            sr_ = uint16_t((sr_ & ~SR_LF) | (d2 & SR_LF));
+                            stackPop(la_, lc_);
+                        }
+                    }
+                    totalInstructions_ += uint64_t(steps + 1);
+                    outSample24 = ssiTxData_;
+                    return true;
+                }
                 default:
                     execInstruction(d.raw, false);
                     if (ssiTxWritten_) {
@@ -1953,7 +2061,7 @@ bool Dsp56002::runUntilSsiTx(int maxSteps, int32_t& outSample24) {
             }
         }
 
-        if (curPc == la_ && (sr_ & SR_LF)) {
+        if (NL1_UNLIKELY(curPc == la_ && (sr_ & SR_LF))) {
             if (lc_ > 1) {
                 lc_--;
                 pc_ = ssh_[sp_];
