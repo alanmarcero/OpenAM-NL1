@@ -145,6 +145,34 @@ int main() {
         dsp.sr_ = 0x0300u | nl1::Dsp56002::SR_S0;
         dsp.step();
         CHECK(dsp.x0_ == 0x100000u, "SR_S0 scales accumulator DOWN (>>1)");
+
+        // Wave 2C regressions: SBC X / ADC Y / SBC Y, DIV negative divisor C=!res[55], S0/S1 RND
+        dsp.reset();
+        sendBootWord(0x200025u); // SBC X, A
+        sendBootWord(0x200031u); // ADC Y, A
+        sendBootWord(0x200035u); // SBC Y, A
+        sendBootWord(0x018040u); // DIV X0, A
+        sendBootWord(0x200011u); // RND A
+        sendBootWord(0x200011u); // RND A
+        dsp.hostWrite(0, 0x08u);
+        dsp.a_ = 0x1000000LL; dsp.x1_ = 0; dsp.x0_ = 1; dsp.sr_ = 0x0301u; // C=1
+        dsp.step();
+        CHECK(dsp.a_ == 0x0FFFFFELL, "SBC X, A subtracts X and borrow");
+        dsp.a_ = 0x1000000LL; dsp.y1_ = 0xFFFFFFu; dsp.y0_ = 0xFFFFFFu; dsp.sr_ = 0x0301u; // Y=-1, C=1
+        dsp.step();
+        CHECK(dsp.a_ == 0x1000000LL && (dsp.sr_ & 1u) != 0u, "ADC Y, A sets carry when Y=-1 and C=1");
+        dsp.a_ = 0x1000000LL; dsp.y1_ = 0xFFFFFFu; dsp.y0_ = 0xFFFFFFu; dsp.sr_ = 0x0301u;
+        dsp.step();
+        CHECK(dsp.a_ == 0x1000000LL && (dsp.sr_ & 1u) != 0u, "SBC Y, A sets borrow when Y=-1 and C=1");
+        dsp.a_ = 0x00100000000000LL; dsp.x0_ = 0xA00000u; dsp.sr_ = 0x0300u; // +0.125 / -0.75 -> rem=-0.5 < 0 -> C=0
+        dsp.step();
+        CHECK((dsp.sr_ & 1u) == 0u, "DIV S, A clears C when bit 55 of result is set (negative divisor)");
+        dsp.a_ = 0x00000001000000LL; dsp.sr_ = 0x0300u | nl1::Dsp56002::SR_S0;
+        dsp.step();
+        CHECK(dsp.a_ == 0, "RND A respects SR_S0 scaling mode (tie-to-even at bit 24)");
+        dsp.a_ = 0x00000000500000LL; dsp.sr_ = 0x0300u | nl1::Dsp56002::SR_S1;
+        dsp.step();
+        CHECK(dsp.a_ == 0x00000000800000LL, "RND A respects SR_S1 scaling mode (bit 22)");
     }
 
     std::printf("test_dsp56002: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
