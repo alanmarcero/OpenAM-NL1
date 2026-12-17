@@ -476,8 +476,8 @@ int Cpu68331::step() {
 
         case 0x4: {
             // Miscellaneous instructions
-            if ((op & 0x01C0u) == 0x01C0u) {
-                // LEA <ea>, An
+            if ((op & 0x01C0u) == 0x01C0u && eaMode != 0) {
+                // LEA <ea>, An (control modes only; eaMode==0 includes EXTB.L $49C0..$49C7)
                 EA ea = resolveEA(eaMode, eaReg, Size::Long);
                 a[regHi] = ea.addr;
                 cycles = 4;
@@ -670,20 +670,30 @@ int Cpu68331::step() {
                 bool isSigned = (ext & 0x0800u) != 0;
                 bool is64 = (ext & 0x0400u) != 0;
                 sr &= uint16_t(~(SR_N | SR_Z | SR_V | SR_C));
-                if (isSigned) {
+                    if (isSigned) {
                     int64_t res = int64_t(int32_t(d[dl])) * int64_t(int32_t(src));
                     d[dl] = uint32_t(res & 0xFFFFFFFFu);
-                    if (is64) d[dh] = uint32_t((uint64_t(res) >> 32) & 0xFFFFFFFFu);
-                    else if (res < -2147483648LL || res > 2147483647LL) sr |= SR_V;
-                    if (res == 0) sr |= SR_Z;
-                    if (res < 0) sr |= SR_N;
+                    if (is64) {
+                        d[dh] = uint32_t((uint64_t(res) >> 32) & 0xFFFFFFFFu);
+                        if (res == 0) sr |= SR_Z;
+                        if (res < 0) sr |= SR_N;
+                    } else {
+                        if (res < -2147483648LL || res > 2147483647LL) sr |= SR_V;
+                        if (d[dl] == 0) sr |= SR_Z;
+                        if (d[dl] & 0x80000000u) sr |= SR_N;
+                    }
                 } else {
                     uint64_t res = uint64_t(d[dl]) * uint64_t(src);
                     d[dl] = uint32_t(res & 0xFFFFFFFFu);
-                    if (is64) d[dh] = uint32_t((res >> 32) & 0xFFFFFFFFu);
-                    else if (res > 0xFFFFFFFFULL) sr |= SR_V;
-                    if (res == 0) sr |= SR_Z;
-                    if ((is64 ? d[dh] : d[dl]) & 0x80000000u) sr |= SR_N;
+                    if (is64) {
+                        d[dh] = uint32_t((res >> 32) & 0xFFFFFFFFu);
+                        if (res == 0) sr |= SR_Z;
+                        if (d[dh] & 0x80000000u) sr |= SR_N;
+                    } else {
+                        if (res > 0xFFFFFFFFULL) sr |= SR_V;
+                        if (d[dl] == 0) sr |= SR_Z;
+                        if (d[dl] & 0x80000000u) sr |= SR_N;
+                    }
                 }
                 cycles = 36;
             } else if ((op & 0xFFC0u) == 0x4C40u) {
@@ -702,15 +712,19 @@ int Cpu68331::step() {
                     if (isSigned) {
                         int64_t num = is64 ? ((int64_t(int32_t(d[dr])) << 32) | uint64_t(d[dq])) : int64_t(int32_t(d[dq]));
                         int64_t den = int64_t(int32_t(divisor));
-                        int64_t q = num / den;
-                        int64_t r = num % den;
-                        if (q < -2147483648LL || q > 2147483647LL) {
+                        if (num == (-9223372036854775807LL - 1LL) && den == -1) {
                             sr |= SR_V;
                         } else {
-                            d[dq] = uint32_t(int32_t(q));
-                            if (dr != dq) d[dr] = uint32_t(int32_t(r));
-                            if (d[dq] == 0) sr |= SR_Z;
-                            if (d[dq] & 0x80000000u) sr |= SR_N;
+                            int64_t q = num / den;
+                            int64_t r = num % den;
+                            if (q < -2147483648LL || q > 2147483647LL) {
+                                sr |= SR_V;
+                            } else {
+                                d[dq] = uint32_t(int32_t(q));
+                                if (dr != dq) d[dr] = uint32_t(int32_t(r));
+                                if (d[dq] == 0) sr |= SR_Z;
+                                if (d[dq] & 0x80000000u) sr |= SR_N;
+                            }
                         }
                     } else {
                         uint64_t num = is64 ? ((uint64_t(d[dr]) << 32) | uint64_t(d[dq])) : uint64_t(d[dq]);
@@ -925,9 +939,9 @@ int Cpu68331::step() {
                 if (div == 0) {
                     enterException(5);
                 } else {
-                    int32_t num = int32_t(d[regHi]);
-                    int32_t q = num / int32_t(div);
-                    int32_t r = num % int32_t(div);
+                    int64_t num = int64_t(int32_t(d[regHi]));
+                    int64_t q = num / int64_t(div);
+                    int64_t r = num % int64_t(div);
                     sr &= uint16_t(~(SR_C));
                     if (q < -32768 || q > 32767) {
                         sr |= SR_V;

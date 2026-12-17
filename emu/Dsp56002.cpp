@@ -726,6 +726,19 @@ void Dsp56002::serviceHostCommand() {
     }
 }
 
+static NL1_FORCEINLINE int64_t roundConv56(int64_t v, uint16_t sr) {
+    if (NL1_UNLIKELY((sr & 0x0C00u) != 0u)) {
+        const int64_t half = (sr & 0x0800u) ? 0x00400000LL : 0x01000000LL; // S1: bit 22, S0: bit 24
+        const int64_t mask = (half << 1) - 1;
+        int64_t r = v + half;
+        if ((r & mask) == 0) r &= ~(mask + 1);
+        return r & ~mask;
+    }
+    int64_t r = v + 0x000000800000LL;
+    if ((r & 0xFFFFFFLL) == 0) r &= ~0x000001000000LL;
+    return r & ~0xFFFFFFLL;
+}
+
 inline void Dsp56002::execAlu(uint8_t b, int64_t& outVal, bool& hasDst, bool& dstIsB) {
     hasDst = false;
     dstIsB = (b & 0x08u) != 0;
@@ -790,10 +803,8 @@ inline void Dsp56002::execAlu(uint8_t b, int64_t& outVal, bool& hasDst, bool& ds
                     updateFlags(res, carry, ovf);
                     return;
                 }
-                case 0x11: { // RND D (convergent rounding of D1:D0 -> D1, D0=0)
-                    int64_t raw = dstAcc + 0x000000800000LL;
-                    if ((raw & 0xFFFFFFLL) == 0) raw &= ~0x000001000000LL; // tie -> even
-                    raw &= ~0xFFFFFFLL;
+                case 0x11: { // RND D (convergent rounding respecting SR S0/S1 scaling mode)
+                    int64_t raw = roundConv56(dstAcc, sr_);
                     int64_t res = sext56(raw);
                     outVal = res; hasDst = true;
                     updateFlagsBasic(res);
@@ -864,11 +875,11 @@ inline void Dsp56002::execAlu(uint8_t b, int64_t& outVal, bool& hasDst, bool& ds
                 case 0x21: { // ADC X, D
                     int64_t s = (int64_t(sext24(x1_)) << 24) | int64_t(x0_ & 0xFFFFFFu);
                     uint64_t c = (sr_ & SR_C) ? 1ULL : 0ULL;
-                    int64_t res = sext56(dstAcc + s + int64_t(c));
+                    int64_t full = dstAcc + s + int64_t(c);
+                    int64_t res = sext56(full);
                     bool carry = (((uint64_t(dstAcc) & 0x00FFFFFFFFFFFFFFULL) + (uint64_t(s) & 0x00FFFFFFFFFFFFFFULL) + c) >> 56) != 0;
-                    bool ovf = ((~(dstAcc ^ s) & (dstAcc ^ res)) & (1LL << 55)) != 0;
                     outVal = res; hasDst = true;
-                    updateFlags(res, carry, ovf);
+                    updateFlags(res, carry, full != res);
                     return;
                 }
                 case 0x22: { // ASR D
@@ -896,6 +907,16 @@ inline void Dsp56002::execAlu(uint8_t b, int64_t& outVal, bool& hasDst, bool& ds
                     bool ovf = (((dstAcc ^ s) & (dstAcc ^ res)) & (1LL << 55)) != 0;
                     outVal = res; hasDst = true;
                     updateFlags(res, carry, ovf);
+                    return;
+                }
+                case 0x25: { // SBC X, D
+                    int64_t s = (int64_t(sext24(x1_)) << 24) | int64_t(x0_ & 0xFFFFFFu);
+                    uint64_t c = (sr_ & SR_C) ? 1ULL : 0ULL;
+                    int64_t full = dstAcc - s - int64_t(c);
+                    int64_t res = sext56(full);
+                    bool carry = (uint64_t(dstAcc) & 0x00FFFFFFFFFFFFFFULL) < ((uint64_t(s) & 0x00FFFFFFFFFFFFFFULL) + c);
+                    outVal = res; hasDst = true;
+                    updateFlags(res, carry, full != res);
                     return;
                 }
                 case 0x26: { // ABS D
@@ -927,6 +948,16 @@ inline void Dsp56002::execAlu(uint8_t b, int64_t& outVal, bool& hasDst, bool& ds
                     updateFlags(res, carry, ovf);
                     return;
                 }
+                case 0x31: { // ADC Y, D
+                    int64_t s = (int64_t(sext24(y1_)) << 24) | int64_t(y0_ & 0xFFFFFFu);
+                    uint64_t c = (sr_ & SR_C) ? 1ULL : 0ULL;
+                    int64_t full = dstAcc + s + int64_t(c);
+                    int64_t res = sext56(full);
+                    bool carry = (((uint64_t(dstAcc) & 0x00FFFFFFFFFFFFFFULL) + (uint64_t(s) & 0x00FFFFFFFFFFFFFFULL) + c) >> 56) != 0;
+                    outVal = res; hasDst = true;
+                    updateFlags(res, carry, full != res);
+                    return;
+                }
                 case 0x32: { // ASL D
                     bool c = (dstAcc < 0);
                     int64_t res = sext56(dstAcc << 1);
@@ -954,6 +985,16 @@ inline void Dsp56002::execAlu(uint8_t b, int64_t& outVal, bool& hasDst, bool& ds
                     bool ovf = (((dstAcc ^ s) & (dstAcc ^ res)) & (1LL << 55)) != 0;
                     outVal = res; hasDst = true;
                     updateFlags(res, carry, ovf);
+                    return;
+                }
+                case 0x35: { // SBC Y, D
+                    int64_t s = (int64_t(sext24(y1_)) << 24) | int64_t(y0_ & 0xFFFFFFu);
+                    uint64_t c = (sr_ & SR_C) ? 1ULL : 0ULL;
+                    int64_t full = dstAcc - s - int64_t(c);
+                    int64_t res = sext56(full);
+                    bool carry = (uint64_t(dstAcc) & 0x00FFFFFFFFFFFFFFULL) < ((uint64_t(s) & 0x00FFFFFFFFFFFFFFULL) + c);
+                    outVal = res; hasDst = true;
+                    updateFlags(res, carry, full != res);
                     return;
                 }
                 case 0x36: { // NEG D
@@ -1073,16 +1114,14 @@ inline void Dsp56002::execAlu(uint8_t b, int64_t& outVal, bool& hasDst, bool& ds
         if (op2 == 0) { // MPY
             res = sext56(prod);
         } else if (op2 == 1) { // MPYR
-            res = prod + 0x000000800000LL;
-            if ((res & 0xFFFFFFLL) == 0) res &= ~0x000001000000LL;
-            res = sext56(res & ~0xFFFFFFLL);
+            int64_t raw = roundConv56(prod, sr_);
+            res = sext56(raw);
+            ovf = (raw != res);
         } else if (op2 == 2) { // MAC
             res = sext56(dstAcc + prod);
             ovf = ((~(dstAcc ^ prod) & (dstAcc ^ res)) & (1LL << 55)) != 0;
         } else { // MACR
-            int64_t raw = dstAcc + prod + 0x000000800000LL;
-            if ((raw & 0xFFFFFFLL) == 0) raw &= ~0x000001000000LL;
-            raw &= ~0xFFFFFFLL;
+            int64_t raw = roundConv56(dstAcc + prod, sr_);
             res = sext56(raw);
             ovf = (raw != res);
         }
@@ -1358,7 +1397,8 @@ inline void Dsp56002::execInstruction(uint32_t op, bool inFastInt) {
                 int64_t shifted = sext56(int64_t(shiftedU));
                 // Add/sub only affects upper 32 bits (A2:A1); A0 keeps shifted quotient bits!
                 int64_t res = diffSign ? sext56(shifted + s56) : sext56(shifted - s56);
-                bool newC = !((res < 0) != (s56 < 0));
+                // DSP56000FM DIV: C is set if bit 55 of the result is cleared (independent of divisor sign).
+                bool newC = (res >= 0);
                 acc = res;
                 if (newC) sr_ |= SR_C; else sr_ &= uint16_t(~SR_C);
                 return;
@@ -1745,9 +1785,7 @@ NL1_FORCEINLINE void Dsp56002::execAluFast(uint8_t b, int64_t& outVal, bool& has
         const bool isRnd = (b & 1u) != 0;
         int64_t raw = isMac ? (acc + prod) : prod;
         if (isRnd) {
-            raw += 0x000000800000LL;
-            if ((raw & 0xFFFFFFLL) == 0) raw &= ~0x000001000000LL;
-            raw &= ~0xFFFFFFLL;
+            raw = roundConv56(raw, sr_);
         }
         const int64_t res = sext56(raw);
         const bool ovf = (raw != res);

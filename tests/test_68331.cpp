@@ -75,6 +75,23 @@ int main() {
     CHECK(cpu.d[5] == 1u && cpu.a[7] == 0x8000u, "ISR execution & CPU32 RTE frame unwind");
     CHECK(cpu.illegalCount == 0, "Zero illegal opcodes");
 
+    // Wave 2C regressions: EXTB.L with dirty upper bits, MULS.L/MULU.L 32-bit N/Z, DIVS INT_MIN/-1
+    ram.w16(0x0300, 0x49C0); // EXTB.L D0
+    ram.w16(0x0302, 0x4C01); ram.w16(0x0304, 0x0800); // MULS.L D1, D0
+    ram.w16(0x0306, 0x4C01); ram.w16(0x0308, 0x0000); // MULU.L D1, D0
+    ram.w16(0x030A, 0x81C1); // DIVS.W D1, D0
+    ram.w16(0x030C, 0x4C41); ram.w16(0x030E, 0x0C02); // DIVS.L D1, D2:D0
+    cpu.pc = 0x0300; cpu.d[0] = 0x80000000u; cpu.sr = 0x2700u; cpu.step();
+    CHECK(cpu.d[0] == 0u && (cpu.sr & nl1::Cpu68331::SR_Z) != 0u, "EXTB.L clears dirty upper bits and sets Z");
+    cpu.d[0] = 0x000000FFu; cpu.d[1] = 0xD829830Bu; cpu.sr = 0x2700u; cpu.step();
+    CHECK((cpu.sr & 0x0Fu) == nl1::Cpu68331::SR_V, "MULS.L 32-bit sets N from 32-bit Dl, not 64-bit product");
+    cpu.d[0] = 0x80000000u; cpu.d[1] = 0xC13FAF0Eu; cpu.sr = 0x2700u; cpu.step();
+    CHECK((cpu.sr & 0x0Fu) == (nl1::Cpu68331::SR_V | nl1::Cpu68331::SR_Z), "MULU.L 32-bit sets Z from 32-bit Dl");
+    cpu.d[0] = 0x80000000u; cpu.d[1] = 0xFFFFu; cpu.sr = 0x2700u; cpu.step();
+    CHECK((cpu.sr & nl1::Cpu68331::SR_V) != 0u && cpu.d[0] == 0x80000000u, "DIVS.W INT32_MIN/-1 sets V without crash");
+    cpu.d[2] = 0x80000000u; cpu.d[0] = 0u; cpu.d[1] = 0xFFFFFFFFu; cpu.sr = 0x2700u; cpu.step();
+    CHECK((cpu.sr & nl1::Cpu68331::SR_V) != 0u, "DIVS.L INT64_MIN/-1 sets V without crash");
+
     std::printf("test_68331: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;
 }
