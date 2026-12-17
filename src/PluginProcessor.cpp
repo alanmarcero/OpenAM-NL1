@@ -447,6 +447,60 @@ void OpenAmNl1Processor::releaseResources() {
     postFx_.reset();
 }
 
+void OpenAmNl1Processor::releaseTrackedNotes(int channelOrNegAll) noexcept {
+    // Real Nord Lead 1 OS v2.70 ignores CC 123 (All Notes Off) and CC 120 (All Sound Off)
+    // alone, so explicitly emit Note Off + Sustain Off for every tracked active note.
+    const int chStart = (channelOrNegAll >= 0 && channelOrNegAll < 16) ? channelOrNegAll : 0;
+    const int chEnd   = (channelOrNegAll >= 0 && channelOrNegAll < 16) ? (channelOrNegAll + 1) : 16;
+    for (int ch = chStart; ch < chEnd; ++ch) {
+        uint64_t lo = activeNotesChLo_[size_t(ch)];
+        uint64_t hi = activeNotesChHi_[size_t(ch)];
+        if (board_ && board_->hasRom()) {
+            if (lo || hi) board_->sendMidiCC(uint8_t(ch), 64, 0);
+            for (int n = 0; lo != 0 && n < 64; ++n, lo >>= 1) {
+                if (lo & 1ULL) board_->sendMidiNoteOff(uint8_t(ch), uint8_t(n), 0);
+            }
+            for (int n = 0; hi != 0 && n < 64; ++n, hi >>= 1) {
+                if (hi & 1ULL) board_->sendMidiNoteOff(uint8_t(ch), uint8_t(64 + n), 0);
+            }
+        }
+        activeNotesChLo_[size_t(ch)] = 0;
+        activeNotesChHi_[size_t(ch)] = 0;
+    }
+    if (chStart == 0 && chEnd == 16) {
+        activeNotesLo_ = 0;
+        activeNotesHi_ = 0;
+    } else {
+        uint64_t anyLo = 0, anyHi = 0;
+        for (int ch = 0; ch < 16; ++ch) {
+            anyLo |= activeNotesChLo_[size_t(ch)];
+            anyHi |= activeNotesChHi_[size_t(ch)];
+        }
+        activeNotesLo_ = anyLo;
+        activeNotesHi_ = anyHi;
+    }
+}
+
+void OpenAmNl1Processor::reset() {
+    boardSwapBusy_.store(true, std::memory_order_release);
+    {
+        const juce::ScopedLock sl(boardLock_);
+        releaseTrackedNotes(-1);
+        uiActiveNotesLoShadow_.store(0, std::memory_order_relaxed);
+        uiActiveNotesHiShadow_.store(0, std::memory_order_relaxed);
+        if (board_ && board_->hasRom()) {
+            const uint8_t cc120[3] = { 0xB0, 120, 0 };
+            const uint8_t cc123[3] = { 0xB0, 123, 0 };
+            board_->sendMidiMessage(cc120, 3);
+            board_->sendMidiMessage(cc123, 3);
+        }
+        midiOutFramer_.reset();
+    }
+    boardSwapBusy_.store(false, std::memory_order_release);
+    safetyLimiter_.reset();
+    postFx_.reset();
+}
+
 bool OpenAmNl1Processor::isBusesLayoutSupported(const BusesLayout& layouts) const {
     if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo())
         return false;
@@ -529,11 +583,11 @@ void OpenAmNl1Processor::drainUiCommandsOnAudio() noexcept {
                 else board_->sendMidiNoteOff(0, uint8_t(n), 0);
             }
             if (down) {
-                if (n < 64) activeNotesLo_ |= (1ULL << n);
-                else activeNotesHi_ |= (1ULL << (n - 64));
+                if (n < 64) { activeNotesLo_ |= (1ULL << n); activeNotesChLo_[0] |= (1ULL << n); }
+                else { activeNotesHi_ |= (1ULL << (n - 64)); activeNotesChHi_[0] |= (1ULL << (n - 64)); }
             } else {
-                if (n < 64) activeNotesLo_ &= ~(1ULL << n);
-                else activeNotesHi_ &= ~(1ULL << (n - 64));
+                if (n < 64) { activeNotesLo_ &= ~(1ULL << n); activeNotesChLo_[0] &= ~(1ULL << n); }
+                else { activeNotesHi_ &= ~(1ULL << (n - 64)); activeNotesChHi_[0] &= ~(1ULL << (n - 64)); }
             }
             break;
         }
@@ -545,8 +599,7 @@ void OpenAmNl1Processor::drainUiCommandsOnAudio() noexcept {
             break;
         }
         case HwCmdKind::Panic: {
-            activeNotesLo_ = 0;
-            activeNotesHi_ = 0;
+            releaseTrackedNotes(-1);
             uiActiveNotesLoShadow_.store(0, std::memory_order_relaxed);
             uiActiveNotesHiShadow_.store(0, std::memory_order_relaxed);
             if (board_->hasRom()) {
@@ -683,9 +736,10 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
                 rtSettingsAudio_.scaleLockRoot,
                 static_cast<suite::ScaleLockType>(rtSettingsAudio_.scaleLockType));
             const int vel = suite::shapeVelocity127(msg.getVelocity(), rtSettingsAudio_.velocityCurve);
-            board_->sendMidiNoteOn(uint8_t(std::max(0, msg.getChannel() - 1)), uint8_t(lockedNote), uint8_t(vel));
-            if (lockedNote < 64) activeNotesLo_ |= (1ULL << lockedNote);
-            else if (lockedNote < 128) activeNotesHi_ |= (1ULL << (lockedNote - 64));
+            const uint8_t ch = uint8_t(std::clamp(msg.getChannel() - 1, 0, 15));
+            board_->sendMidiNoteOn(ch, uint8_t(lockedNote), uint8_t(vel));
+            if (lockedNote >= 0 && lockedNote < 64) { activeNotesLo_ |= (1ULL << lockedNote); activeNotesChLo_[ch] |= (1ULL << lockedNote); }
+            else if (lockedNote >= 64 && lockedNote < 128) { activeNotesHi_ |= (1ULL << (lockedNote - 64)); activeNotesChHi_[ch] |= (1ULL << (lockedNote - 64)); }
             continue;
         }
         if (msg.isNoteOff()) {
@@ -693,9 +747,10 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
                 msg.getNoteNumber(),
                 rtSettingsAudio_.scaleLockRoot,
                 static_cast<suite::ScaleLockType>(rtSettingsAudio_.scaleLockType));
-            board_->sendMidiNoteOff(uint8_t(std::max(0, msg.getChannel() - 1)), uint8_t(lockedNote), 0);
-            if (lockedNote < 64) activeNotesLo_ &= ~(1ULL << lockedNote);
-            else if (lockedNote < 128) activeNotesHi_ &= ~(1ULL << (lockedNote - 64));
+            const uint8_t ch = uint8_t(std::clamp(msg.getChannel() - 1, 0, 15));
+            board_->sendMidiNoteOff(ch, uint8_t(lockedNote), 0);
+            if (lockedNote >= 0 && lockedNote < 64) { activeNotesLo_ &= ~(1ULL << lockedNote); activeNotesChLo_[ch] &= ~(1ULL << lockedNote); }
+            else if (lockedNote >= 64 && lockedNote < 128) { activeNotesHi_ &= ~(1ULL << (lockedNote - 64)); activeNotesChHi_[ch] &= ~(1ULL << (lockedNote - 64)); }
             continue;
         }
 
@@ -704,8 +759,12 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
         if (sz > 0) {
             board_->sendMidiMessage(raw, size_t(sz));
             if (msg.isAllNotesOff() || msg.isAllSoundOff()) {
-                activeNotesLo_ = 0;
-                activeNotesHi_ = 0;
+                const int ch = std::clamp(msg.getChannel() - 1, 0, 15);
+                releaseTrackedNotes(ch);
+                if (msg.isAllSoundOff()) {
+                    safetyLimiter_.reset();
+                    postFx_.reset();
+                }
             } else if (msg.isController() && msg.getControllerNumber() == 1) {
                 modWheelUi_ = float(msg.getControllerValue()) / 127.0f;
             } else if (msg.isPitchWheel()) {

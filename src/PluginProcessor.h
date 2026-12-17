@@ -91,6 +91,7 @@ public:
 
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
+    void reset() override;
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
@@ -230,6 +231,7 @@ private:
     juce::File readLastRomPath() const;
     juce::MemoryBlock captureKnobStateBlob();
     void applyKnobStateBlob(const juce::MemoryBlock& blob, bool preserveLocked = false);
+    void releaseTrackedNotes(int channelOrNegAll) noexcept;
     void refreshAudioThreadSettings();
 
     mutable juce::CriticalSection boardLock_; // Offline lifecycle ops ONLY (ROM load, state load, hard reset)
@@ -280,6 +282,8 @@ private:
     std::atomic<float> outputGainLinear_{ 1.85f };
     uint64_t activeNotesLo_ = 0;
     uint64_t activeNotesHi_ = 0;
+    std::array<uint64_t, 16> activeNotesChLo_{};
+    std::array<uint64_t, 16> activeNotesChHi_{};
     float pitchStickUi_ = 0.0f;
     float modWheelUi_ = 0.0f;
     double currentSampleRate_ = 48000.0;

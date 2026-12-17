@@ -116,7 +116,11 @@ private:
         OP_DUAL_XY,
         OP_MOVE_XR,
         OP_MOVE_RY,
-        OP_TCC
+        OP_TCC,
+        OP_R_UPDATE,
+        OP_JMP_IMM12,
+        OP_JCC_IMM12,
+        OP_MOVEP_SSI_TX
     };
     struct DecodedOp {
         uint32_t raw = 0;
@@ -187,16 +191,14 @@ private:
 
     // Helpers
     static inline int64_t sext56(int64_t v) { return (v << 8) >> 8; }
-    static inline int32_t sext24(uint32_t v) {
-        return (v & 0x800000u) ? int32_t(v | 0xFF000000u) : int32_t(v & 0xFFFFFFu);
-    }
+    static inline int32_t sext24(uint32_t v) { return int32_t(v << 8) >> 8; }
     static inline int32_t sext16(uint16_t v) { return int32_t(int16_t(v)); }
 
     inline uint32_t readAccum24Limited(int64_t acc);
     inline void writeAccum24(int64_t& acc, uint32_t v);
     inline void updateFlags(int64_t res, bool carry, bool ovf);
     inline void updateFlagsBasic(int64_t res);
-    bool testCond(uint8_t cc) const;
+    inline bool testCond(uint8_t cc) const;
 
     void stackPush(uint16_t h, uint16_t l);
     void stackPop(uint16_t& h, uint16_t& l);

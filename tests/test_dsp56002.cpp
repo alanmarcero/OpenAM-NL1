@@ -67,6 +67,39 @@ int main() {
     CHECK(dsp.r_[0] == 0x0010u && dsp.r_[4] == 0x0021u, "Modulo AGU wraparound (R0: 0x0013 -> 0x0010 with M0=3)");
     CHECK(dsp.getUnknownOpCount() == 0, "Zero unknown DSP56002 opcodes");
 
+    // 4. Regression checks: A2 sign extension, BCLR #n, D (bit 6 = 1), MAC overflow V|L, fast-path Jcc/JMP/R-update
+    {
+        dsp.reset();
+        // A2 = 0xFF -> read A2 into X0 (0x214400: MOVE A2, X0; src=0x0A, dst=0x04)
+        sendBootWord(0x214400u);
+        // BCLR #1, X0 (0x0AC441: 0000 1010 1100 0100 0100 0001)
+        sendBootWord(0x0AC441u);
+        // JMP $004 (0x0C0004)
+        sendBootWord(0x0C0004u);
+        sendBootWord(0x000000u); // skipped
+        // MOVEP A, X:$FFEF (0x08CE2F)
+        sendBootWord(0x08CE2Fu);
+        dsp.hostWrite(0, 0x08u);
+        dsp.a_ = -1LL; // A2 = 0xFF
+        dsp.setSsiTxReady(true);
+        int32_t out = 0;
+        CHECK(dsp.runUntilSsiTx(16, out), "Fast-path A2/BCLR/JMP/MOVEP executed");
+        CHECK(dsp.x0_ == 0xFFFFFDu, "A2 sign-extended to 0xFFFFFF and BCLR #1 cleared bit 1");
+
+        // MAC 56-bit positive overflow sets SR_V | SR_L
+        dsp.reset();
+        sendBootWord(0x200082u); // MAC +X0, X0, A
+        sendBootWord(0x08CE2Fu);
+        dsp.hostWrite(0, 0x08u);
+        dsp.a_ = (1LL << 55) - 1;
+        dsp.x0_ = 0x400000u; // +0.5 -> prod = +0.25 -> overflows 56-bit signed!
+        dsp.sr_ = 0x0300u;
+        dsp.setSsiTxReady(true);
+        CHECK(dsp.runUntilSsiTx(8, out), "MAC overflow SSI TX");
+        CHECK((dsp.sr_ & (nl1::Dsp56002::SR_V | nl1::Dsp56002::SR_L)) == (nl1::Dsp56002::SR_V | nl1::Dsp56002::SR_L),
+              "MAC 56-bit overflow sets SR_V and SR_L");
+    }
+
     std::printf("test_dsp56002: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;
 }

@@ -197,6 +197,18 @@ int main(int argc, char** argv) {
              && (board.dsp(0).getUnknownOpCount() == 0)
              && (peak12 > 0.05f)
              && (peak4 > 0.02f);
+    // Regression: negative/zero numFrames and null output guards
+    {
+        float sentinel = 1.25f;
+        board.renderAudio(&sentinel, &sentinel, -16);
+        board.renderAudio(&sentinel, &sentinel, 0);
+        board.renderAudio(nullptr, nullptr, 16);
+        if (sentinel != 1.25f) {
+            std::fprintf(stderr, "FAIL: renderAudio mutated output buffer on non-positive numFrames\n");
+            return 1;
+        }
+    }
+
     std::printf("\nOVERALL HARDWARE TEST: %s\n", pass ? "PASS" : "FAIL");
     return pass ? 0 : 1;
 }
