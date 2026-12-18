@@ -105,7 +105,7 @@ private:
     void drawSectionFrame(juce::Graphics& g, juce::Rectangle<float> r, const juce::String& title, bool drawAdsrIcon = false) const;
     void drawBrandCorner(juce::Graphics& g) const;
     void draw7SegDisplay(juce::Graphics& g, juce::Rectangle<float> bezel) const;
-    void draw7SegDigit(juce::Graphics& g, juce::Rectangle<float> r, uint8_t mask) const;
+    void draw7SegDigit(juce::Graphics& g, juce::Rectangle<float> r, uint8_t mask, bool emissive = false) const;
     void drawHardwareLed(juce::Graphics& g, juce::Point<float> center, bool lit, float radius = 4.0f) const;
     void drawGlyph(juce::Graphics& g, GlyphKind kind, juce::Rectangle<float> r, bool lit) const;
     void drawNordKnob(juce::Graphics& g, const KnobItem& k, float value, bool hovered, bool active) const;
@@ -115,6 +115,8 @@ private:
     void drawModWheel(juce::Graphics& g) const;
     void drawKeybed(juce::Graphics& g) const;
     void drawFloatingHud(juce::Graphics& g) const;
+    void paintEmitters(juce::Graphics& g, float spread) const;
+    void addEmissiveBloom(juce::Image& frame);
 
     juce::Rectangle<float> blackKeyRectFor(int keyIndex, int whiteIndexBefore) const;
     void modWheelGrooveBounds(float& outTopY, float& outBottomY) const;
@@ -141,6 +143,9 @@ private:
     juce::Image chassisCache_;
     juce::Image cheekLeftCache_;
     juce::Image cheekRightCache_;
+    juce::Image frameImage_;
+    juce::Image bloomSrc_;
+    juce::Image bloomTmp_;
 
     std::vector<KnobItem> knobs_;
     std::vector<ButtonItem> buttons_;
