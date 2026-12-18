@@ -15,6 +15,16 @@ constexpr float kUtilH = 28.0f;
 constexpr float kPitchTravelPx = 28.0f;
 constexpr int kTexScale = 2;
 
+// 1995 keyboard: a blue-grey control plate on the left, open red field on the right,
+// pitch stick and mod wheel on the plate beside a 49-key bed.
+constexpr float kIslandX = 16.0f;
+constexpr float kIslandY = 14.0f;
+constexpr float kIslandW = 808.0f;
+constexpr float kIslandH = 430.0f;
+constexpr float kWheelW = 250.0f;
+constexpr float kKeyX = 272.0f;
+constexpr float kKeyY = 474.0f;
+
 static constexpr int kQwertyKeys[24] = {
     'Z', 'S', 'X', 'D', 'C', 'V', 'G', 'B', 'H', 'N', 'J', 'M',
     'Q', '2', 'W', '3', 'E', 'R', '5', 'T', '6', 'Y', '7', 'U'
@@ -377,121 +387,123 @@ void NordLead1Panel::buildLayout() {
         leds_.push_back({ id, label, { x, y }, glyph, labelAbove });
     };
 
-    // Controls sit on the red powder coat, left of the open wordmark field.
-    // Grouping follows the 1995 keyboard: master, stacked LFO 1 / LFO 2 / mod env,
-    // oscillators, filter, amp.
-    addKnob(nl1::NordLead1Board::ADC_MASTER_LEVEL, "LEVEL", 48.0f, 72.0f, 34.0f, false, 0.92f);
+    // Two rows, the way the 1995 plate is printed:
+    // master | LFO 1 | osc 1 | osc 2 | amplifier
+    //         | LFO 2 | mod env | filter
+    // program strip along the bottom of the plate.
+    addKnob(nl1::NordLead1Board::ADC_MASTER_LEVEL, "LEVEL", 61.0f, 100.0f, 36.0f, false, 0.92f);
 
-    addKnob(nl1::NordLead1Board::ADC_LFO1_RATE, "RATE",   128.0f, 58.0f, 28.0f, false, 0.38f);
-    addKnob(nl1::NordLead1Board::ADC_LFO1_AMT,  "AMOUNT", 170.0f, 58.0f, 28.0f, false, 0.00f);
-    addLed(34, "", 204.0f, 40.0f, GlyphKind::WaveTri);
-    addLed(35, "", 204.0f, 56.0f, GlyphKind::WaveSaw);
-    addLed(36, "", 204.0f, 72.0f, GlyphKind::WaveSH);
-    addBtn(OpenAmNl1Processor::BTN_LFO1_WAVE, "WAVE", 190.0f, 96.0f, 42.0f, 16.0f);
-    addLed(38, "1+2",  248.0f, 38.0f);
-    addLed(39, "OSC2", 248.0f, 54.0f);
-    addLed(40, "FILT", 248.0f, 70.0f);
-    addLed(41, "PW",   248.0f, 86.0f);
-    addBtn(OpenAmNl1Processor::BTN_LFO1_DEST, "DEST", 240.0f, 104.0f, 42.0f, 16.0f);
+    addKnob(nl1::NordLead1Board::ADC_LFO1_RATE, "RATE",   150.0f, 78.0f, 32.0f, false, 0.38f);
+    addKnob(nl1::NordLead1Board::ADC_LFO1_AMT,  "AMOUNT", 204.0f, 78.0f, 32.0f, false, 0.00f);
+    addLed(34, "", 246.0f, 52.0f, GlyphKind::WaveTri);
+    addLed(35, "", 246.0f, 70.0f, GlyphKind::WaveSaw);
+    addLed(36, "", 246.0f, 88.0f, GlyphKind::WaveSH);
+    addBtn(OpenAmNl1Processor::BTN_LFO1_WAVE, "WAVE", 232.0f, 122.0f, 46.0f, 16.0f);
+    addLed(38, "1+2",  292.0f, 48.0f);
+    addLed(39, "OSC2", 292.0f, 66.0f);
+    addLed(40, "FILT", 292.0f, 84.0f);
+    addLed(41, "PW",   292.0f, 102.0f);
+    addBtn(OpenAmNl1Processor::BTN_LFO1_DEST, "DEST", 274.0f, 148.0f, 46.0f, 16.0f);
 
-    addKnob(nl1::NordLead1Board::ADC_LFO2_RATE, "RATE", 128.0f, 178.0f, 28.0f, false, 0.45f);
-    addKnob(nl1::NordLead1Board::ADC_LFO2_AMT,  "AMT",  170.0f, 178.0f, 28.0f, false, 0.00f);
-    addLed(10, "OSC1+2", 248.0f, 158.0f);
-    addLed(11, "AMP",    248.0f, 174.0f);
-    addLed(12, "ARP UP", 248.0f, 190.0f);
-    addLed(13, "RND ARP", 248.0f, 206.0f);
-    addBtn(OpenAmNl1Processor::BTN_LFO2_ARP_MODE, "DEST", 128.0f, 214.0f, 46.0f, 16.0f);
+    addKnob(nl1::NordLead1Board::ADC_LFO2_RATE, "RATE", 150.0f, 240.0f, 32.0f, false, 0.45f);
+    addKnob(nl1::NordLead1Board::ADC_LFO2_AMT,  "AMT",  204.0f, 240.0f, 32.0f, false, 0.00f);
+    addLed(10, "OSC1+2", 276.0f, 214.0f);
+    addLed(11, "AMP",    276.0f, 232.0f);
+    addLed(12, "ARP UP", 276.0f, 250.0f);
+    addLed(13, "RND ARP", 276.0f, 268.0f);
+    addBtn(OpenAmNl1Processor::BTN_LFO2_ARP_MODE, "DEST", 150.0f, 292.0f, 50.0f, 16.0f);
 
-    addKnob(nl1::NordLead1Board::ADC_MOD_ENV_ATK, "ATTACK", 120.0f, 300.0f, 26.0f, false, 0.05f);
-    addKnob(nl1::NordLead1Board::ADC_MOD_ENV_DEC, "DECAY",  176.0f, 300.0f, 26.0f, false, 0.35f);
-    addKnob(nl1::NordLead1Board::ADC_MOD_ENV_AMT, "AMOUNT", 224.0f, 300.0f, 26.0f, true,  0.50f, "-", "+");
-    addLed(14, "OSC2", 258.0f, 284.0f);
-    addLed(15, "FM",   258.0f, 304.0f);
-    addBtn(OpenAmNl1Processor::BTN_MOD_ENV_DEST, "DEST", 240.0f, 328.0f, 46.0f, 16.0f);
+    addKnob(nl1::NordLead1Board::ADC_MOD_ENV_ATK, "ATTACK", 386.0f, 240.0f, 28.0f, false, 0.05f);
+    addKnob(nl1::NordLead1Board::ADC_MOD_ENV_DEC, "DECAY",  434.0f, 240.0f, 28.0f, false, 0.35f);
+    addKnob(nl1::NordLead1Board::ADC_MOD_ENV_AMT, "AMOUNT", 482.0f, 240.0f, 28.0f, true,  0.50f, "-", "+");
+    addLed(14, "OSC2", 368.0f, 286.0f);
+    addLed(15, "FM",   368.0f, 304.0f);
+    addBtn(OpenAmNl1Processor::BTN_MOD_ENV_DEST, "DEST", 448.0f, 294.0f, 48.0f, 16.0f);
 
-    addLed(3, "", 354.0f, 46.0f, GlyphKind::WaveTri);
-    addLed(4, "", 354.0f, 66.0f, GlyphKind::WaveSaw);
-    addLed(5, "", 354.0f, 86.0f, GlyphKind::WavePulse);
-    addBtn(OpenAmNl1Processor::BTN_OSC1_WAVE, "OSC 1", 338.0f, 104.0f, 46.0f, 16.0f);
-    addKnob(nl1::NordLead1Board::ADC_FM_AMT,  "FM",   412.0f, 70.0f, 26.0f, false, 0.00f);
-    addKnob(nl1::NordLead1Board::ADC_OSC_PW,  "PW",   446.0f, 70.0f, 26.0f, false, 0.50f);
-    addKnob(nl1::NordLead1Board::ADC_OSC_MIX, "MIX",  480.0f, 70.0f, 26.0f, true,  0.50f, "1", "2");
+    addLed(3, "", 360.0f, 50.0f, GlyphKind::WaveTri);
+    addLed(4, "", 360.0f, 70.0f, GlyphKind::WaveSaw);
+    addLed(5, "", 360.0f, 90.0f, GlyphKind::WavePulse);
+    addBtn(OpenAmNl1Processor::BTN_OSC1_WAVE, "OSC 1", 344.0f, 112.0f, 46.0f, 16.0f);
+    addKnob(nl1::NordLead1Board::ADC_FM_AMT,  "FM",   418.0f, 68.0f, 28.0f, false, 0.00f);
+    addKnob(nl1::NordLead1Board::ADC_OSC_PW,  "PW",   458.0f, 68.0f, 28.0f, false, 0.50f);
+    addKnob(nl1::NordLead1Board::ADC_OSC_MIX, "MIX",  438.0f, 122.0f, 28.0f, true,  0.50f, "1", "2");
 
-    addLed(6, "", 354.0f, 156.0f, GlyphKind::WaveTri);
-    addLed(7, "", 354.0f, 174.0f, GlyphKind::WaveSaw);
-    addLed(8, "", 354.0f, 192.0f, GlyphKind::WavePulse);
-    addLed(9, "", 354.0f, 210.0f, GlyphKind::WaveNoise);
-    addBtn(OpenAmNl1Processor::BTN_OSC2_WAVE, "OSC 2", 338.0f, 228.0f, 46.0f, 16.0f);
-    addKnob(nl1::NordLead1Board::ADC_OSC2_SEMI, "SEMI", 430.0f, 196.0f, 30.0f, true, 0.50f, "-24", "+24");
-    addKnob(nl1::NordLead1Board::ADC_OSC2_FINE, "FINE", 508.0f, 196.0f, 30.0f, true, 0.50f, "-50", "+50");
-    addLed(43, "", 380.0f, 292.0f);
-    addBtn(OpenAmNl1Processor::BTN_OSC_SYNC, "SYNC", 352.0f, 306.0f, 52.0f, 16.0f);
-    addLed(42, "", 470.0f, 292.0f);
-    addBtn(OpenAmNl1Processor::BTN_OSC2_KBD_TRACK, "KBD", 442.0f, 306.0f, 48.0f, 16.0f);
+    addLed(6, "", 492.0f, 46.0f, GlyphKind::WaveTri);
+    addLed(7, "", 492.0f, 64.0f, GlyphKind::WaveSaw);
+    addLed(8, "", 492.0f, 82.0f, GlyphKind::WavePulse);
+    addLed(9, "", 492.0f, 100.0f, GlyphKind::WaveNoise);
+    addBtn(OpenAmNl1Processor::BTN_OSC2_WAVE, "OSC 2", 476.0f, 118.0f, 46.0f, 16.0f);
+    addKnob(nl1::NordLead1Board::ADC_OSC2_SEMI, "SEMI", 560.0f, 74.0f, 32.0f, true, 0.50f, "-24", "+24");
+    addKnob(nl1::NordLead1Board::ADC_OSC2_FINE, "FINE", 614.0f, 74.0f, 32.0f, true, 0.50f, "-50", "+50");
+    addLed(43, "", 548.0f, 128.0f);
+    addBtn(OpenAmNl1Processor::BTN_OSC_SYNC, "SYNC", 522.0f, 140.0f, 50.0f, 16.0f);
+    addLed(42, "", 616.0f, 128.0f);
+    addBtn(OpenAmNl1Processor::BTN_OSC2_KBD_TRACK, "KBD", 590.0f, 140.0f, 48.0f, 16.0f);
 
-    addLed(44, "", 576.0f, 46.0f, GlyphKind::FilterLP);
-    addLed(45, "", 576.0f, 66.0f, GlyphKind::FilterBP);
-    addLed(46, "", 576.0f, 86.0f, GlyphKind::FilterHP);
-    addBtn(OpenAmNl1Processor::BTN_FILTER_MODE, "TYPE", 564.0f, 104.0f, 42.0f, 16.0f);
-    addKnob(nl1::NordLead1Board::ADC_FILT_FREQ,    "FREQ", 628.0f, 68.0f, 26.0f, false, 0.78f);
-    addKnob(nl1::NordLead1Board::ADC_FILT_RES,     "RES",  664.0f, 68.0f, 26.0f, false, 0.12f);
-    addKnob(nl1::NordLead1Board::ADC_FILT_ENV_AMT, "ENV",  700.0f, 68.0f, 26.0f, false, 0.45f);
-    addKnob(nl1::NordLead1Board::ADC_FILT_ATK, "ATK", 618.0f, 188.0f, 24.0f, false, 0.04f);
-    addKnob(nl1::NordLead1Board::ADC_FILT_DEC, "DEC", 652.0f, 188.0f, 24.0f, false, 0.42f);
-    addKnob(nl1::NordLead1Board::ADC_FILT_SUS, "SUS", 686.0f, 188.0f, 24.0f, false, 0.55f);
-    addKnob(nl1::NordLead1Board::ADC_FILT_REL, "REL", 720.0f, 188.0f, 24.0f, false, 0.35f);
-    addLed(48, "", 640.0f, 268.0f);
-    addBtn(OpenAmNl1Processor::BTN_FILTER_KBD, "KBD", 612.0f, 282.0f, 46.0f, 16.0f);
-    addLed(47, "", 710.0f, 268.0f);
-    addBtn(OpenAmNl1Processor::BTN_FILTER_VEL, "VEL", 682.0f, 282.0f, 46.0f, 16.0f);
+    addLed(44, "", 542.0f, 214.0f, GlyphKind::FilterLP);
+    addLed(45, "", 542.0f, 232.0f, GlyphKind::FilterBP);
+    addLed(46, "", 542.0f, 250.0f, GlyphKind::FilterHP);
+    addBtn(OpenAmNl1Processor::BTN_FILTER_MODE, "TYPE", 526.0f, 268.0f, 44.0f, 16.0f);
+    addKnob(nl1::NordLead1Board::ADC_FILT_FREQ,    "FREQ", 608.0f, 230.0f, 30.0f, false, 0.78f);
+    addKnob(nl1::NordLead1Board::ADC_FILT_RES,     "RES",  656.0f, 230.0f, 30.0f, false, 0.12f);
+    addKnob(nl1::NordLead1Board::ADC_FILT_ENV_AMT, "ENV",  704.0f, 230.0f, 30.0f, false, 0.45f);
+    addKnob(nl1::NordLead1Board::ADC_FILT_ATK, "ATK", 600.0f, 296.0f, 24.0f, false, 0.04f);
+    addKnob(nl1::NordLead1Board::ADC_FILT_DEC, "DEC", 636.0f, 296.0f, 24.0f, false, 0.42f);
+    addKnob(nl1::NordLead1Board::ADC_FILT_SUS, "SUS", 672.0f, 296.0f, 24.0f, false, 0.55f);
+    addKnob(nl1::NordLead1Board::ADC_FILT_REL, "REL", 708.0f, 296.0f, 24.0f, false, 0.35f);
+    addLed(48, "", 762.0f, 214.0f);
+    addBtn(OpenAmNl1Processor::BTN_FILTER_KBD, "KBD", 746.0f, 226.0f, 46.0f, 16.0f);
+    addLed(47, "", 762.0f, 258.0f);
+    addBtn(OpenAmNl1Processor::BTN_FILTER_VEL, "VEL", 746.0f, 270.0f, 46.0f, 16.0f);
 
-    addKnob(nl1::NordLead1Board::ADC_AMP_ATK, "ATK",  764.0f,  68.0f, 24.0f, false, 0.02f);
-    addKnob(nl1::NordLead1Board::ADC_AMP_DEC, "DEC",  800.0f,  68.0f, 24.0f, false, 0.48f);
-    addKnob(nl1::NordLead1Board::ADC_AMP_SUS, "SUS",  764.0f, 160.0f, 24.0f, false, 0.82f);
-    addKnob(nl1::NordLead1Board::ADC_AMP_REL, "REL",  800.0f, 160.0f, 24.0f, false, 0.32f);
-    addKnob(nl1::NordLead1Board::ADC_GAIN,    "GAIN", 782.0f, 252.0f, 28.0f, false, 0.86f);
+    addKnob(nl1::NordLead1Board::ADC_AMP_ATK, "ATK",  666.0f, 78.0f, 26.0f, false, 0.02f);
+    addKnob(nl1::NordLead1Board::ADC_AMP_DEC, "DEC",  698.0f, 78.0f, 26.0f, false, 0.48f);
+    addKnob(nl1::NordLead1Board::ADC_AMP_SUS, "SUS",  730.0f, 78.0f, 26.0f, false, 0.82f);
+    addKnob(nl1::NordLead1Board::ADC_AMP_REL, "REL",  762.0f, 78.0f, 26.0f, false, 0.32f);
+    addKnob(nl1::NordLead1Board::ADC_GAIN,    "GAIN", 794.0f, 78.0f, 26.0f, false, 0.86f);
 
-    displayRect_ = { 78.0f, 414.0f, 122.0f, 56.0f };
-    addBtn(OpenAmNl1Processor::BTN_STORE,     "STORE", 18.0f, 430.0f, 54.0f, 22.0f, ButtonAccent::StoreCrimson);
-    addBtn(OpenAmNl1Processor::BTN_PROG_DOWN, "DN",    206.0f, 422.0f, 32.0f, 18.0f);
-    addBtn(OpenAmNl1Processor::BTN_PROG_UP,   "UP",    242.0f, 422.0f, 32.0f, 18.0f);
+    displayRect_ = { 84.0f, 356.0f, 122.0f, 56.0f };
+    addBtn(OpenAmNl1Processor::BTN_STORE,     "STORE", 26.0f, 368.0f, 52.0f, 22.0f, ButtonAccent::StoreCrimson);
+    addBtn(OpenAmNl1Processor::BTN_PROG_DOWN, "DN",    214.0f, 360.0f, 32.0f, 18.0f);
+    addBtn(OpenAmNl1Processor::BTN_PROG_UP,   "UP",    250.0f, 360.0f, 32.0f, 18.0f);
 
     const char* slotNames[4] = { "A", "B", "C", "D" };
     for (int i = 0; i < 4; ++i) {
-        const float sx = 286.0f + float(i) * 46.0f;
-        addLed(16 + i, "", sx + 16.0f, 414.0f);
-        addBtn(OpenAmNl1Processor::BTN_SLOT_A + i, slotNames[i], sx, 426.0f, 38.0f, 18.0f);
+        const float sx = 294.0f + float(i) * 40.0f;
+        addLed(16 + i, "", sx + 16.0f, 352.0f);
+        addBtn(OpenAmNl1Processor::BTN_SLOT_A + i, slotNames[i], sx, 360.0f, 36.0f, 18.0f);
     }
-    addBtn(OpenAmNl1Processor::BTN_SHIFT,  "SHIFT",  478.0f, 426.0f, 52.0f, 18.0f, ButtonAccent::ShiftWhiteFrame);
-    addBtn(OpenAmNl1Processor::BTN_MANUAL, "MANUAL", 536.0f, 426.0f, 58.0f, 18.0f);
-    addBtn(OpenAmNl1Processor::BTN_SPECIAL, "MORPH", 600.0f, 426.0f, 54.0f, 18.0f);
+    addBtn(OpenAmNl1Processor::BTN_SHIFT,  "SHIFT",  458.0f, 360.0f, 52.0f, 18.0f, ButtonAccent::ShiftWhiteFrame);
+    addBtn(OpenAmNl1Processor::BTN_MANUAL, "MANUAL", 516.0f, 360.0f, 56.0f, 18.0f);
+    addBtn(OpenAmNl1Processor::BTN_SPECIAL, "MORPH", 578.0f, 360.0f, 52.0f, 18.0f);
 
-    addLed(23, "POLY",   230.0f, 470.0f, GlyphKind::None, true);
-    addLed(22, "LEGATO", 300.0f, 470.0f, GlyphKind::None, true);
-    addLed(21, "MONO",   372.0f, 470.0f, GlyphKind::None, true);
-    addBtn(OpenAmNl1Processor::BTN_VOICE_MODE, "MODE", 210.0f, 484.0f, 48.0f, 16.0f);
-    addLed(20, "", 460.0f, 470.0f);
-    addBtn(OpenAmNl1Processor::BTN_UNISON, "UNISON", 432.0f, 484.0f, 56.0f, 16.0f);
+    addLed(23, "POLY",   236.0f, 412.0f, GlyphKind::None, true);
+    addLed(22, "LEGATO", 304.0f, 412.0f, GlyphKind::None, true);
+    addLed(21, "MONO",   374.0f, 412.0f, GlyphKind::None, true);
+    addBtn(OpenAmNl1Processor::BTN_VOICE_MODE, "MODE", 214.0f, 422.0f, 48.0f, 16.0f);
+    addLed(20, "", 456.0f, 412.0f);
+    addBtn(OpenAmNl1Processor::BTN_UNISON, "UNISON", 430.0f, 422.0f, 54.0f, 16.0f);
 
-    addKnob(nl1::NordLead1Board::ADC_PORTAMENTO, "PORTA", 540.0f, 476.0f, 26.0f, false, 0.0f);
-    addLed(24, "", 590.0f, 468.0f);
-    addBtn(OpenAmNl1Processor::BTN_PORTA_AUTO, "AUTO", 572.0f, 484.0f, 44.0f, 16.0f);
+    addKnob(nl1::NordLead1Board::ADC_PORTAMENTO, "PORTA", 524.0f, 412.0f, 22.0f, false, 0.0f);
+    addLed(24, "", 568.0f, 408.0f);
+    addBtn(OpenAmNl1Processor::BTN_PORTA_AUTO, "AUTO", 552.0f, 422.0f, 44.0f, 16.0f);
 
     const char* octLabels[5] = { "-2", "-1", "0", "+1", "+2" };
     for (int i = 0; i < 5; ++i)
-        addLed(25 + i, octLabels[i], 632.0f + float(i) * 18.0f, 466.0f, GlyphKind::None, true);
-    addBtn(OpenAmNl1Processor::BTN_OCT_DOWN, "OCT-", 620.0f, 484.0f, 40.0f, 16.0f);
-    addBtn(OpenAmNl1Processor::BTN_OCT_UP,   "OCT+", 656.0f, 484.0f, 40.0f, 16.0f);
+        addLed(25 + i, octLabels[i], 612.0f + float(i) * 20.0f, 408.0f, GlyphKind::None, true);
+    addBtn(OpenAmNl1Processor::BTN_OCT_DOWN, "OCT-", 608.0f, 422.0f, 38.0f, 16.0f);
+    addBtn(OpenAmNl1Processor::BTN_OCT_UP,   "OCT+", 648.0f, 422.0f, 38.0f, 16.0f);
 
     const char* mwLabels[4] = { "FLT", "OSC2", "FM", "LFO1" };
     for (int i = 0; i < 4; ++i)
-        addLed(30 + i, mwLabels[i], 720.0f + float(i) * 26.0f, 466.0f, GlyphKind::None, true);
-    addBtn(OpenAmNl1Processor::BTN_MOD_WHEEL_DEST, "WHEEL", 708.0f, 484.0f, 104.0f, 16.0f);
+        addLed(30 + i, mwLabels[i], 718.0f + float(i) * 26.0f, 408.0f, GlyphKind::None, true);
+    addBtn(OpenAmNl1Processor::BTN_MOD_WHEEL_DEST, "WHEEL", 700.0f, 422.0f, 96.0f, 16.0f);
 
-    controllerBayRect_ = { 14.0f,  512.0f, 250.0f, 202.0f };
-    pitchStickRect_    = { 36.0f,  528.0f, 100.0f,  68.0f };
-    modWheelRect_      = { 158.0f, 546.0f,  72.0f, 152.0f };
-    keybedRect_        = { 274.0f, 528.0f, 1230.0f, 186.0f };
+    const float faceBottom = float(kLogicalH) - kUtilH;
+    controllerBayRect_ = { kIslandX, kIslandY + kIslandH, kWheelW, faceBottom - (kIslandY + kIslandH) };
+    pitchStickRect_    = { 40.0f,  512.0f, 108.0f,  64.0f };
+    modWheelRect_      = { 164.0f, 470.0f,  64.0f, 188.0f };
+    keybedRect_        = { kKeyX, kKeyY, float(kLogicalW) - kCheekW - kKeyX, faceBottom - kKeyY - 12.0f };
 }
 
 juce::Rectangle<float> NordLead1Panel::pitchTroughRect() const {
@@ -681,7 +693,7 @@ void NordLead1Panel::drawUtilityStrip(juce::Graphics& g) const {
 
 void NordLead1Panel::drawSectionFrame(juce::Graphics& g, juce::Rectangle<float> r,
                                       const juce::String& title, bool drawAdsrIcon) const {
-    // White hairline printed on the red powder coat. The title breaks the top rule.
+    // Pale rule printed on the blue-grey plate. The title breaks the top rule.
     auto font = makeFont(tfCondBold_, 11.0f);
     font.setExtraKerningFactor(0.14f);
     g.setFont(font);
@@ -710,25 +722,22 @@ void NordLead1Panel::drawSectionFrame(juce::Graphics& g, juce::Rectangle<float> 
 }
 
 void NordLead1Panel::drawBrandCorner(juce::Graphics& g) const {
-    const juce::Rectangle<float> area(900.0f, 130.0f, 520.0f, 170.0f);
+    // Dark print on the open red field, right of the plate, above the keys.
+    const juce::Rectangle<float> area(860.0f, 150.0f, 600.0f, 150.0f);
+    const juce::Colour print(0xFF16181C);
 
-    auto wordmark = makeFont(tfJostSemi_, 52.0f);
-    wordmark.setExtraKerningFactor(0.18f);
+    auto wordmark = makeFont(tfJostSemi_, 46.0f);
+    wordmark.setExtraKerningFactor(0.16f);
     g.setFont(wordmark);
-    g.setColour(juce::Colour(0xFF6A1014));
-    g.drawText("nord lead", area.withHeight(64.0f).translated(1.2f, 1.6f).toNearestInt(), juce::Justification::centred);
-    g.setColour(juce::Colour(0xFFF6F3F1));
-    g.drawText("nord lead", area.withHeight(64.0f).toNearestInt(), juce::Justification::centred);
-
-    g.setColour(juce::Colour(0xD0F4F1EF));
-    g.fillRect(area.getCentreX() - 92.0f, area.getY() + 66.0f, 184.0f, 1.2f);
+    g.setColour(print);
+    g.drawText("nord lead", area.withHeight(58.0f).toNearestInt(), juce::Justification::centred);
 
     auto sub = makeFont(tfCondBold_, 13.0f);
-    sub.setExtraKerningFactor(0.22f);
+    sub.setExtraKerningFactor(0.28f);
     g.setFont(sub);
-    g.setColour(juce::Colour(0xFFF4F1EF));
-    g.drawText("VIRTUAL ANALOG",
-               int(area.getX()), int(area.getY() + 76.0f), int(area.getWidth()), 18,
+    g.setColour(print);
+    g.drawText("virtual analog",
+               int(area.getX()), int(area.getY() + 58.0f), int(area.getWidth()), 18,
                juce::Justification::centred);
 }
 
@@ -1584,20 +1593,37 @@ void NordLead1Panel::paint(juce::Graphics& windowG) {
     const juce::Rectangle<float> chassisDest(kCheekW, 0.0f, float(kLogicalW) - kCheekW * 2.0f, faceBottom);
     g.drawImage(chassisCache_, chassisDest, juce::RectanglePlacement::stretchToFit);
 
-    // White silkscreen on the same powder coat as the wordmark. No dark insert.
-    drawSectionFrame(g, { 16.0f, 16.0f, 84.0f, 118.0f }, "MASTER");
-    drawSectionFrame(g, { 108.0f, 16.0f, 214.0f, 118.0f }, "LFO 1");
-    drawSectionFrame(g, { 108.0f, 140.0f, 214.0f, 112.0f }, "LFO 2 / ARPEGGIATOR");
-    drawSectionFrame(g, { 108.0f, 258.0f, 214.0f, 122.0f }, "MOD ENV");
-    drawSectionFrame(g, { 326.0f, 16.0f, 228.0f, 364.0f }, "OSCILLATORS");
-    drawSectionFrame(g, { 562.0f, 16.0f, 178.0f, 364.0f }, "FILTER");
-    drawSectionFrame(g, { 748.0f, 16.0f, 64.0f, 364.0f }, "AMP", true);
-    drawSectionFrame(g, { 18.0f, 396.0f, 794.0f, 108.0f }, "PROGRAM");
+    const juce::Rectangle<float> island(kIslandX, kIslandY, kIslandW, kIslandH);
+    const juce::Rectangle<float> wheelPlate(kIslandX, island.getBottom(), kWheelW,
+                                            faceBottom - island.getBottom());
+    g.setColour(juce::Colour(0x55000000));
+    g.fillRect(island.translated(2.0f, 3.0f));
+    juce::ColourGradient plate(
+        juce::Colour(0xFF62709A), island.getX(), island.getY(),
+        juce::Colour(0xFF3C4868), island.getX(), island.getBottom(), false);
+    g.setGradientFill(plate);
+    g.fillRect(island);
+    g.setGradientFill(juce::ColourGradient(
+        juce::Colour(0xFF62709A), wheelPlate.getX(), wheelPlate.getY(),
+        juce::Colour(0xFF2E3854), wheelPlate.getX(), wheelPlate.getBottom(), false));
+    g.fillRect(wheelPlate);
+    g.setColour(juce::Colour(0x66FFFFFF));
+    g.drawRect(island, 1.0f);
+
+    drawSectionFrame(g, { 22.0f, 20.0f, 76.0f, 168.0f }, "MASTER");
+    drawSectionFrame(g, { 100.0f, 20.0f, 240.0f, 168.0f }, "LFO 1");
+    drawSectionFrame(g, { 340.0f, 20.0f, 140.0f, 168.0f }, "OSC 1");
+    drawSectionFrame(g, { 480.0f, 20.0f, 168.0f, 168.0f }, "OSC 2");
+    drawSectionFrame(g, { 648.0f, 20.0f, 168.0f, 168.0f }, "AMPLIFIER");
+    drawSectionFrame(g, { 100.0f, 188.0f, 240.0f, 152.0f }, "LFO 2 / ARPEGGIATOR");
+    drawSectionFrame(g, { 340.0f, 188.0f, 176.0f, 152.0f }, "MOD ENV");
+    drawSectionFrame(g, { 516.0f, 188.0f, 300.0f, 152.0f }, "FILTER");
+    drawSectionFrame(g, { 22.0f, 348.0f, 794.0f, 88.0f }, "PROGRAM");
 
     g.setFont(makeFont(tfCondBold_, 9.0f));
-    g.setColour(juce::Colour(0xF0F4F1EF));
-    g.drawText("MADE IN SWEDEN BY CLAVIA",
-               430, 358, 370, 12, juce::Justification::centredRight);
+    g.setColour(juce::Colour(0xFF16181C));
+    g.drawText("POLYPHONIC LEAD SYNTHESIZER    MADE IN SWEDEN BY CLAVIA",
+               880, 360, 560, 14, juce::Justification::centred);
 
     drawBrandCorner(g);
 
@@ -1638,7 +1664,9 @@ void NordLead1Panel::paint(juce::Graphics& windowG) {
         g.drawText(l.label, int(l.pos.x + 8.0f), int(l.pos.y - 6.0f), 58, 12, juce::Justification::centredLeft);
     }
 
-    const juce::Rectangle<float> keybedWell(274.0f, 516.0f, float(kLogicalW) - kCheekW - 274.0f, faceBottom - 516.0f);
+    const juce::Rectangle<float> keybedWell(kKeyX - 6.0f, kKeyY - 16.0f,
+                                            float(kLogicalW) - kCheekW - (kKeyX - 6.0f),
+                                            faceBottom - (kKeyY - 16.0f));
     juce::ColourGradient wellG(
         juce::Colour(0xFF17191E), keybedWell.getX(), keybedWell.getY(),
         juce::Colour(0xFF0A0B0E), keybedWell.getX(), keybedWell.getBottom(), false);
