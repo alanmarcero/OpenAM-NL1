@@ -114,9 +114,9 @@ public:
     void setStateInformation(const void* data, int sizeInBytes) override;
 
     // ROM & SysEx Management (accepts .bin, .rom, or .zip containing the 512 KB EPROM!)
-    bool loadRomFile(const juce::File& file);
+    bool loadRomFile(const juce::File& file, bool loadDefaultPatch = true);
     bool loadRomMemory(const uint8_t* data, size_t len, const juce::String& label = {});
-    bool autoDiscoverAndLoadRom();
+    bool autoDiscoverAndLoadRom(bool loadDefaultPatch = true);
     bool loadSysexFile(const juce::File& file);
     bool exportEepromDump(const juce::File& file);
     bool exportCurrentSysex(const juce::File& file);
@@ -136,6 +136,7 @@ public:
     void uiSetExpansion12Voice(bool enable12v);
     void uiHardReset(bool authenticColdBoot = false);
     void uiSelectProgram(int program0to98);
+    void stepPatch(int delta);
     void sendPanic();
 
     // Commercial Suite API
@@ -224,9 +225,9 @@ private:
     void timerCallback() override;
     void drainUiCommandsOnAudio() noexcept;
     void syncHostMidiClock(int numSamples) noexcept;
-    bool loadRomBytesInternal(const uint8_t* data, size_t len, const juce::String& label, const juce::File& sourceFile);
-    bool sendSysexBytes(const uint8_t* bytes, size_t len);
-    bool loadBundledPatch(int slot);
+    bool loadRomBytesInternal(const uint8_t* data, size_t len, const juce::String& label, const juce::File& sourceFile, bool loadDefaultPatch = true);
+    bool sendSysexBytes(const uint8_t* bytes, size_t len, bool markDirty = true);
+    bool loadBundledPatch(int slot, bool markDirty = true);
     void pushAllParametersToBoardLocked();
     void publishUiSnapshot() noexcept;
     int nextTapExpirySampleLocked(int maxSamples) const noexcept;
@@ -309,6 +310,7 @@ private:
     juce::MemoryBlock savedEditBlob_;
     juce::MemoryBlock clipboardBlob_;
     bool suppressUndo_ = false;
+    bool stateRestored_ = false;
     suite::LastSessionState lastSession_{ *this, "OpenAM-NL1" };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OpenAmNl1Processor)

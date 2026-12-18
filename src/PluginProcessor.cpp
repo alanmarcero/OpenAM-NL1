@@ -227,7 +227,7 @@ OpenAmNl1Processor::OpenAmNl1Processor()
     postFx_.prepare(currentSampleRate_);
     refreshAudioThreadSettings();
 
-    if (!autoDiscoverAndLoadRom()) {
+    if (!autoDiscoverAndLoadRom(false)) {
         publishUiSnapshot();
     }
 
@@ -243,6 +243,10 @@ OpenAmNl1Processor::OpenAmNl1Processor()
     abSlots_.captureCurrentIntoActive(savedEditBlob_);
 
     lastSession_.initialize();
+    if (!stateRestored_ && board_ && board_->hasRom() && loadBundledPatch(0, false)) {
+        undoManager_.reset(savedEditBlob_);
+        abSlots_.captureCurrentIntoActive(savedEditBlob_);
+    }
     if (juce::MessageManager::getInstanceWithoutCreating() != nullptr)
         startTimerHz(30);
 }
@@ -296,7 +300,8 @@ void OpenAmNl1Processor::pushAllParametersToBoardLocked() {
 }
 
 bool OpenAmNl1Processor::loadRomBytesInternal(const uint8_t* data, size_t len,
-                                              const juce::String& label, const juce::File& sourceFile) {
+                                              const juce::String& label, const juce::File& sourceFile,
+                                              bool loadDefaultPatch) {
     if (!looksLikeNordLead1Rom(data, len)) return false;
 
     const juce::String sha = suite::sha256Hex(data, len);
@@ -336,14 +341,16 @@ bool OpenAmNl1Processor::loadRomBytesInternal(const uint8_t* data, size_t len,
 
     if (sourceFile.existsAsFile()) saveLastRomPath(sourceFile);
     lastSession_.markDirty();
+    if (loadDefaultPatch && activeBundledSlot_.load(std::memory_order_relaxed) < 0)
+        loadBundledPatch(0, false);
     return true;
 }
 
-bool OpenAmNl1Processor::loadRomFile(const juce::File& file) {
+bool OpenAmNl1Processor::loadRomFile(const juce::File& file, bool loadDefaultPatch) {
     std::vector<uint8_t> bytes;
     juce::String label;
     if (!extractRomFromFile(file, bytes, label)) return false;
-    return loadRomBytesInternal(bytes.data(), bytes.size(), label, file);
+    return loadRomBytesInternal(bytes.data(), bytes.size(), label, file, loadDefaultPatch);
 }
 
 bool OpenAmNl1Processor::loadRomMemory(const uint8_t* data, size_t len, const juce::String& label) {
@@ -370,7 +377,7 @@ juce::File OpenAmNl1Processor::readLastRomPath() const {
     return s.isNotEmpty() ? juce::File(s) : juce::File();
 }
 
-bool OpenAmNl1Processor::autoDiscoverAndLoadRom() {
+bool OpenAmNl1Processor::autoDiscoverAndLoadRom(bool loadDefaultPatch) {
     std::vector<juce::File> searchDirs;
     auto exeDir = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
     auto cwdDir = juce::File::getCurrentWorkingDirectory();
@@ -378,7 +385,7 @@ bool OpenAmNl1Processor::autoDiscoverAndLoadRom() {
     auto dlDir  = juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("Downloads");
 
     auto saved = readLastRomPath();
-    if (saved.existsAsFile() && loadRomFile(saved)) return true;
+    if (saved.existsAsFile() && loadRomFile(saved, loadDefaultPatch)) return true;
 
     searchDirs.push_back(cwdDir.getChildFile("roms"));
     searchDirs.push_back(exeDir.getChildFile("roms"));
@@ -389,19 +396,19 @@ bool OpenAmNl1Processor::autoDiscoverAndLoadRom() {
     for (const auto& dir : searchDirs) {
         if (!dir.isDirectory()) continue;
         for (const auto& f : dir.findChildFiles(juce::File::findFiles, false, "*.bin;*.rom;*.zip")) {
-            if (loadRomFile(f)) return true;
+            if (loadRomFile(f, loadDefaultPatch)) return true;
         }
     }
 
     if (dlDir.isDirectory()) {
         for (const auto& f : dlDir.findChildFiles(juce::File::findFiles, false, "*Nord*Lead*1*.*")) {
-            if (loadRomFile(f)) return true;
+            if (loadRomFile(f, loadDefaultPatch)) return true;
         }
     }
     return false;
 }
 
-bool OpenAmNl1Processor::sendSysexBytes(const uint8_t* bytes, size_t len) {
+bool OpenAmNl1Processor::sendSysexBytes(const uint8_t* bytes, size_t len, bool markDirty) {
     if (bytes == nullptr || len < 4) return false;
     const bool turbo = getExtendedSettings().rt.turboMidi;
 
@@ -423,14 +430,16 @@ bool OpenAmNl1Processor::sendSysexBytes(const uint8_t* bytes, size_t len) {
         }
     }
     boardSwapBusy_.store(false, std::memory_order_release);
-    if (ok) lastSession_.markDirty();
+    if (ok && markDirty) lastSession_.markDirty();
     return ok;
 }
 
 bool OpenAmNl1Processor::loadSysexFile(const juce::File& file) {
     juce::MemoryBlock mb;
     if (!file.loadFileAsData(mb)) return false;
-    return sendSysexBytes(static_cast<const uint8_t*>(mb.getData()), mb.getSize());
+    if (!sendSysexBytes(static_cast<const uint8_t*>(mb.getData()), mb.getSize())) return false;
+    activeBundledSlot_.store(-1, std::memory_order_relaxed);
+    return true;
 }
 
 bool OpenAmNl1Processor::exportEepromDump(const juce::File& file) {
@@ -1140,6 +1149,16 @@ void OpenAmNl1Processor::uiSelectProgram(int program0to98) {
     lastSession_.markDirty();
 }
 
+void OpenAmNl1Processor::stepPatch(int delta) {
+    const int bundled = activeBundledSlot_.load(std::memory_order_relaxed);
+    if (bundled >= 0) {
+        loadBundledPatch(((bundled + delta) % kBundledBankACount + kBundledBankACount) % kBundledBankACount);
+        return;
+    }
+    const int cur = currentProgram_.load(std::memory_order_relaxed);
+    uiSelectProgram(((cur + delta) % 99 + 99) % 99);
+}
+
 void OpenAmNl1Processor::sendPanic() {
     uiActiveNotesLoShadow_.store(0, std::memory_order_relaxed);
     uiActiveNotesHiShadow_.store(0, std::memory_order_relaxed);
@@ -1175,6 +1194,9 @@ void OpenAmNl1Processor::getStateInformation(juce::MemoryBlock& destData) {
             hwNode.setProperty("eeprom24c16", juce::Base64::toBase64(ee.data(), ee.size()), nullptr);
             hwNode.setProperty("expansion12v_hw", board_->isExpansion12Voice(), nullptr);
             hwNode.setProperty("program", currentProgram_.load(std::memory_order_relaxed), nullptr);
+            const int bundled = activeBundledSlot_.load(std::memory_order_relaxed);
+            if (bundled >= 0 && bundled < kBundledBankACount)
+                hwNode.setProperty("bundledSlot", bundled, nullptr);
             // Persist exact live unsaved hardware ADC edit-buffer values (all 29 channels)
             std::array<uint8_t, nl1::NordLead1Board::ADC_COUNT> adcSnap{};
             for (int ch = 0; ch < nl1::NordLead1Board::ADC_COUNT; ++ch)
@@ -1240,6 +1262,7 @@ void OpenAmNl1Processor::setStateInformation(const void* data, int sizeInBytes) 
         juce::String eeB64;
         juce::String liveAdcB64;
         int prog = 0;
+        int bundledSlot = -1;
 
         if (xml->hasTagName("OpenAMNL1State")) {
             auto root = juce::ValueTree::fromXml(*xml);
@@ -1251,6 +1274,9 @@ void OpenAmNl1Processor::setStateInformation(const void* data, int sizeInBytes) 
                 eeB64 = hwNode.getProperty("eeprom24c16", "").toString();
                 liveAdcB64 = hwNode.getProperty("liveAdcB64", "").toString();
                 prog = std::clamp(int(hwNode.getProperty("program", 0)), 0, 98);
+                const int rawBundled = int(hwNode.getProperty("bundledSlot", -1));
+                if (rawBundled >= 0 && rawBundled < kBundledBankACount)
+                    bundledSlot = rawBundled;
             }
         } else if (xml->hasTagName(apvts_.state.getType())) {
             // Legacy v1 state blob backward compatibility
@@ -1266,6 +1292,7 @@ void OpenAmNl1Processor::setStateInformation(const void* data, int sizeInBytes) 
         } else {
             return;
         }
+        stateRestored_ = true;
 
         if (apvtsTree.isValid()) {
             midiCc_.restoreState(apvtsTree);
@@ -1284,9 +1311,10 @@ void OpenAmNl1Processor::setStateInformation(const void* data, int sizeInBytes) 
 
         // Load ROM on cold project load WITHOUT early-returning before restoring EEPROM, program & live edit buffer!
         if (savedRom.isNotEmpty() && (!board_ || !board_->hasRom())) {
-            loadRomFile(juce::File(savedRom));
+            loadRomFile(juce::File(savedRom), false);
         }
 
+        bool hasRom = false;
         boardSwapBusy_.store(true, std::memory_order_release);
         {
             const juce::ScopedLock sl(boardLock_);
@@ -1306,8 +1334,9 @@ void OpenAmNl1Processor::setStateInformation(const void* data, int sizeInBytes) 
                 }
                 board_->setExpansion12Voice(exp12);
                 currentProgram_.store(prog, std::memory_order_relaxed);
+                hasRom = board_->hasRom();
 
-                if (board_->hasRom()) {
+                if (hasRom) {
                     // Phase 0 FIXED ORDER: reset() -> fastBoot() -> Program Change -> settle -> restore live knob/edit overrides!
                     board_->reset();
                     board_->fastBoot();
@@ -1332,6 +1361,10 @@ void OpenAmNl1Processor::setStateInformation(const void* data, int sizeInBytes) 
             }
         }
         boardSwapBusy_.store(false, std::memory_order_release);
+
+        // Apply bundled SysEx after APVTS/liveAdcB64 settle so pot ADC deltas cannot overwrite Slot A.
+        if (hasRom && bundledSlot >= 0)
+            loadBundledPatch(bundledSlot, false);
 
         savedEditBlob_ = captureKnobStateBlob();
     }
@@ -1386,7 +1419,7 @@ void OpenAmNl1Processor::syncPatchBankManager() {
     patchManager_.setBanks(std::move(banks));
 }
 
-bool OpenAmNl1Processor::loadBundledPatch(int slot) {
+bool OpenAmNl1Processor::loadBundledPatch(int slot, bool markDirty) {
     if (slot < 0 || slot >= kBundledBankACount) return false;
     const auto* raw = reinterpret_cast<const uint8_t*>(nl1presets::Alan_M_NL1_Bank_A_syx);
     const size_t totalBytes = size_t(std::max(0, nl1presets::Alan_M_NL1_Bank_A_syxSize));
@@ -1398,11 +1431,12 @@ bool OpenAmNl1Processor::loadBundledPatch(int slot) {
     std::memcpy(frame.data(), raw + size_t(slot) * kNl1ProgFrameBytes, kNl1ProgFrameBytes);
     frame[4] = 0x00u;
     frame[5] = 0x00u;
-    if (!sendSysexBytes(frame.data(), frame.size())) return false;
+    if (!sendSysexBytes(frame.data(), frame.size(), markDirty)) return false;
 
     activeBundledSlot_.store(slot, std::memory_order_relaxed);
     midiCc_.clearPerformance();
     savedEditBlob_ = captureKnobStateBlob();
+    if (!markDirty) return true;
     updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
     return true;
 }
@@ -1603,7 +1637,7 @@ juce::File OpenAmNl1Processor::renderPreviewWav() {
             clone.renderAudio(buf.getWritePointer(0) + hold, buf.getWritePointer(1) + hold, totalSamples - hold);
         }
     }
-    return suite::WavDragButton::writeTempWav("OpenAM-NL1_" + getProgramName(currentProgram_.load()), buf, sr);
+    return suite::WavDragButton::writeTempWav("OpenAM-NL1_" + currentPatchName(), buf, sr);
 }
 
 juce::AudioProcessorEditor* OpenAmNl1Processor::createEditor() {
