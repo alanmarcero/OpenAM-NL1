@@ -9,10 +9,9 @@ namespace nl1ui {
 namespace {
 
 constexpr float kPi = 3.14159265358979323846f;
-constexpr float kCheekW = 26.0f;
-constexpr float kTopBarH = 38.0f;
-constexpr float kFoldLipH = 30.0f;
-constexpr float kDeckBottomY = 496.0f;
+constexpr float kCheekW = 14.0f;
+constexpr float kTopBarH = 0.0f;
+constexpr float kUtilH = 28.0f;
 constexpr float kPitchTravelPx = 28.0f;
 constexpr int kTexScale = 2;
 
@@ -47,7 +46,10 @@ const juce::Colour topBarBot        { 0xFF121316 };
 const juce::Colour inkBright        { 0xFFF7F4F2 };
 const juce::Colour inkMuted         { 0xD6E4DEDE };
 const juce::Colour inkLip           { 0xF4F7F3F1 };
-const juce::Colour inkShadow        { 0xFF5A1418 };
+const juce::Colour inkShadow        { 0xCC000000 };
+const juce::Colour panelTop         { 0xFF2A2C3A };
+const juce::Colour panelBot         { 0xFF14161F };
+const juce::Colour ruleRed          { 0xFFE10612 };
 const juce::Colour accentActive     { 0xFFFFE7C2 };
 
 const juce::Colour rubyCore         { 0xFFFF3A32 };
@@ -150,7 +152,7 @@ void compositeBloom(juce::Image& frame, const juce::Image& bloom, float gain) {
                            + (row1[x0].getGreen() * w01) + (row1[x1].getGreen() * w11);
             const float bb = (row0[x0].getBlue() * w00) + (row0[x1].getBlue() * w10)
                            + (row1[x0].getBlue() * w01) + (row1[x1].getBlue() * w11);
-            if (br + bg + bb < 2.0f) continue;
+            if (br + bg + bb < 36.0f) continue;
             frameRow[x].setARGB(255,
                                 uint8_t(std::min(255, int(frameRow[x].getRed()) + int(br * gain))),
                                 uint8_t(std::min(255, int(frameRow[x].getGreen()) + int(bg * gain))),
@@ -241,7 +243,7 @@ void NordLead1Panel::loadEmbeddedFonts() {
 void NordLead1Panel::buildTextures() {
     // 1. Clavia Crimson Powder-Coated Bent-Steel Chassis (2x resolution)
     const int innerW = kLogicalW - int(kCheekW) * 2;
-    const int chassisH = kLogicalH - int(kTopBarH);
+    const int chassisH = kLogicalH - int(kTopBarH) - int(kUtilH);
     const int cw = innerW * kTexScale;
     const int ch = chassisH * kTexScale;
     chassisCache_ = juce::Image(juce::Image::ARGB, cw, ch, true);
@@ -335,7 +337,7 @@ void NordLead1Panel::buildTextures() {
         juce::Graphics g(img);
         g.addTransform(juce::AffineTransform::scale(float(kTexScale)));
         const float bx = isRight ? 14.0f : 12.0f;
-        for (float by : { 104.0f, 360.0f, 616.0f }) {
+        for (float by : { 96.0f, 360.0f, 640.0f }) {
             drawPhillipsScrew(g, { bx, by }, 3.8f);
         }
         return img;
@@ -350,17 +352,18 @@ void NordLead1Panel::buildLayout() {
     leds_.clear();
     utilBtns_.clear();
 
-    topBarRect_ = { kCheekW, 0.0f, float(kLogicalW) - kCheekW * 2.0f, kTopBarH };
-    scopeRect_  = { 778.0f, 5.0f, 286.0f, 28.0f };
-    meterRect_  = { 1078.0f, 7.0f, 214.0f, 24.0f };
+    const float utilY = float(kLogicalH) - kUtilH;
+    topBarRect_ = { kCheekW, utilY, float(kLogicalW) - kCheekW * 2.0f, kUtilH };
+    scopeRect_  = { 560.0f, utilY + 4.0f, 210.0f, 20.0f };
+    meterRect_  = { 782.0f, utilY + 4.0f, 200.0f, 20.0f };
 
-    utilBtns_.push_back({ "load_rom", "LOAD ROM",  { 404.0f, 7.0f, 84.0f,  24.0f } });
-    utilBtns_.push_back({ "mode_12v", "12V EXP",   { 494.0f, 7.0f, 116.0f, 24.0f } });
-    utilBtns_.push_back({ "load_syx", "LOAD .SYX", { 616.0f, 7.0f, 82.0f,  24.0f } });
-    utilBtns_.push_back({ "reset",    "RESET",     { 704.0f, 7.0f, 60.0f,  24.0f } });
-    utilBtns_.push_back({ "scale75",  "75%",       { 1312.0f, 7.0f, 50.0f, 24.0f } });
-    utilBtns_.push_back({ "scale100", "100%",      { 1366.0f, 7.0f, 56.0f, 24.0f } });
-    utilBtns_.push_back({ "scale125", "125%",      { 1426.0f, 7.0f, 56.0f, 24.0f } });
+    utilBtns_.push_back({ "load_rom", "LOAD ROM",  { 132.0f, utilY + 3.0f, 72.0f,  22.0f } });
+    utilBtns_.push_back({ "mode_12v", "12V EXP",   { 208.0f, utilY + 3.0f, 108.0f, 22.0f } });
+    utilBtns_.push_back({ "load_syx", "LOAD .SYX", { 320.0f, utilY + 3.0f, 76.0f,  22.0f } });
+    utilBtns_.push_back({ "reset",    "RESET",     { 400.0f, utilY + 3.0f, 52.0f,  22.0f } });
+    utilBtns_.push_back({ "scale75",  "75%",       { 1288.0f, utilY + 3.0f, 44.0f, 22.0f } });
+    utilBtns_.push_back({ "scale100", "100%",      { 1336.0f, utilY + 3.0f, 50.0f, 22.0f } });
+    utilBtns_.push_back({ "scale125", "125%",      { 1390.0f, utilY + 3.0f, 50.0f, 22.0f } });
 
     auto addKnob = [&](int adc, const char* label, float cx, float cy, float dia,
                        bool bipolar = false, float def = 0.5f,
@@ -377,136 +380,120 @@ void NordLead1Panel::buildLayout() {
         leds_.push_back({ id, label, { x, y }, glyph, labelAbove });
     };
 
-    // 1. MASTER / PROGRAM / SLOTS (x = 40..334, y = 78..486)
-    addKnob(nl1::NordLead1Board::ADC_MASTER_LEVEL, "MASTER LEVEL", 104.0f, 150.0f, 50.0f, false, 0.92f, "0", "10");
-    displayRect_ = { 176.0f, 110.0f, 136.0f, 62.0f };
-    addBtn(OpenAmNl1Processor::BTN_PROG_DOWN, "DOWN", 176.0f, 180.0f, 64.0f, 22.0f);
-    addBtn(OpenAmNl1Processor::BTN_PROG_UP,   "UP",   248.0f, 180.0f, 64.0f, 22.0f);
+    // Dark control field, left of the open red logo panel. Positions follow the
+    // 1995 keyboard: master, stacked LFO 1 / LFO 2 / mod env, oscillators, filter, amp.
+    addKnob(nl1::NordLead1Board::ADC_MASTER_LEVEL, "LEVEL", 56.0f, 72.0f, 40.0f, false, 0.92f);
 
-    const char* slotNames[4] = { "SLOT A", "SLOT B", "SLOT C", "SLOT D" };
+    addKnob(nl1::NordLead1Board::ADC_LFO1_RATE, "RATE",   156.0f, 58.0f, 32.0f, false, 0.38f);
+    addKnob(nl1::NordLead1Board::ADC_LFO1_AMT,  "AMOUNT", 214.0f, 58.0f, 32.0f, false, 0.00f);
+    addLed(34, "", 262.0f, 40.0f, GlyphKind::WaveTri);
+    addLed(35, "", 262.0f, 56.0f, GlyphKind::WaveSaw);
+    addLed(36, "", 262.0f, 72.0f, GlyphKind::WaveSH);
+    addBtn(OpenAmNl1Processor::BTN_LFO1_WAVE, "WAVE", 248.0f, 96.0f, 46.0f, 16.0f);
+    addLed(38, "1+2",  322.0f, 38.0f);
+    addLed(39, "OSC2", 322.0f, 54.0f);
+    addLed(40, "FILT", 322.0f, 70.0f);
+    addLed(41, "PW",   322.0f, 86.0f);
+    addBtn(OpenAmNl1Processor::BTN_LFO1_DEST, "DEST", 318.0f, 104.0f, 46.0f, 16.0f);
+
+    addKnob(nl1::NordLead1Board::ADC_LFO2_RATE, "RATE",   156.0f, 178.0f, 32.0f, false, 0.45f);
+    addKnob(nl1::NordLead1Board::ADC_LFO2_AMT,  "AMOUNT", 214.0f, 178.0f, 32.0f, false, 0.00f);
+    addLed(10, "OSC1+2", 300.0f, 158.0f);
+    addLed(11, "AMP",    300.0f, 174.0f);
+    addLed(12, "ARP",    300.0f, 190.0f);
+    addLed(13, "RND",    300.0f, 206.0f);
+    addBtn(OpenAmNl1Processor::BTN_LFO2_ARP_MODE, "DEST", 168.0f, 214.0f, 48.0f, 16.0f);
+
+    addKnob(nl1::NordLead1Board::ADC_MOD_ENV_ATK, "ATTACK", 146.0f, 300.0f, 30.0f, false, 0.05f);
+    addKnob(nl1::NordLead1Board::ADC_MOD_ENV_DEC, "DECAY",  204.0f, 300.0f, 30.0f, false, 0.35f);
+    addKnob(nl1::NordLead1Board::ADC_MOD_ENV_AMT, "AMOUNT", 262.0f, 300.0f, 30.0f, true,  0.50f, "-", "+");
+    addLed(14, "OSC2", 322.0f, 284.0f);
+    addLed(15, "FM",   322.0f, 304.0f);
+    addBtn(OpenAmNl1Processor::BTN_MOD_ENV_DEST, "DEST", 318.0f, 328.0f, 48.0f, 16.0f);
+
+    addLed(3, "", 430.0f, 46.0f, GlyphKind::WaveTri);
+    addLed(4, "", 430.0f, 66.0f, GlyphKind::WaveSaw);
+    addLed(5, "", 430.0f, 86.0f, GlyphKind::WavePulse);
+    addBtn(OpenAmNl1Processor::BTN_OSC1_WAVE, "OSC 1", 412.0f, 104.0f, 50.0f, 16.0f);
+    addKnob(nl1::NordLead1Board::ADC_FM_AMT,  "FM",   500.0f, 70.0f, 32.0f, false, 0.00f);
+    addKnob(nl1::NordLead1Board::ADC_OSC_PW,  "PW",   558.0f, 70.0f, 32.0f, false, 0.50f);
+    addKnob(nl1::NordLead1Board::ADC_OSC_MIX, "MIX",  616.0f, 70.0f, 32.0f, true,  0.50f, "1", "2");
+
+    addLed(6, "", 430.0f, 156.0f, GlyphKind::WaveTri);
+    addLed(7, "", 430.0f, 174.0f, GlyphKind::WaveSaw);
+    addLed(8, "", 430.0f, 192.0f, GlyphKind::WavePulse);
+    addLed(9, "", 430.0f, 210.0f, GlyphKind::WaveNoise);
+    addBtn(OpenAmNl1Processor::BTN_OSC2_WAVE, "OSC 2", 412.0f, 228.0f, 50.0f, 16.0f);
+    addKnob(nl1::NordLead1Board::ADC_OSC2_SEMI, "SEMI", 520.0f, 196.0f, 36.0f, true, 0.50f, "-24", "+24");
+    addKnob(nl1::NordLead1Board::ADC_OSC2_FINE, "FINE", 600.0f, 196.0f, 36.0f, true, 0.50f, "-50", "+50");
+    addLed(43, "", 458.0f, 292.0f);
+    addBtn(OpenAmNl1Processor::BTN_OSC_SYNC, "SYNC", 420.0f, 306.0f, 64.0f, 16.0f);
+    addLed(42, "", 560.0f, 292.0f);
+    addBtn(OpenAmNl1Processor::BTN_OSC2_KBD_TRACK, "KBD", 524.0f, 306.0f, 56.0f, 16.0f);
+
+    addLed(44, "", 700.0f, 46.0f, GlyphKind::FilterLP);
+    addLed(45, "", 700.0f, 66.0f, GlyphKind::FilterBP);
+    addLed(46, "", 700.0f, 86.0f, GlyphKind::FilterHP);
+    addBtn(OpenAmNl1Processor::BTN_FILTER_MODE, "TYPE", 682.0f, 104.0f, 48.0f, 16.0f);
+    addKnob(nl1::NordLead1Board::ADC_FILT_FREQ,    "FREQ", 770.0f, 68.0f, 34.0f, false, 0.78f);
+    addKnob(nl1::NordLead1Board::ADC_FILT_RES,     "RES",  828.0f, 68.0f, 32.0f, false, 0.12f);
+    addKnob(nl1::NordLead1Board::ADC_FILT_ENV_AMT, "ENV",  886.0f, 68.0f, 32.0f, false, 0.45f);
+    addKnob(nl1::NordLead1Board::ADC_FILT_ATK, "ATK", 748.0f, 188.0f, 30.0f, false, 0.04f);
+    addKnob(nl1::NordLead1Board::ADC_FILT_DEC, "DEC", 802.0f, 188.0f, 30.0f, false, 0.42f);
+    addKnob(nl1::NordLead1Board::ADC_FILT_SUS, "SUS", 856.0f, 188.0f, 30.0f, false, 0.55f);
+    addKnob(nl1::NordLead1Board::ADC_FILT_REL, "REL", 910.0f, 188.0f, 30.0f, false, 0.35f);
+    addLed(48, "", 760.0f, 268.0f);
+    addBtn(OpenAmNl1Processor::BTN_FILTER_KBD, "KBD", 720.0f, 282.0f, 56.0f, 16.0f);
+    addLed(47, "", 860.0f, 268.0f);
+    addBtn(OpenAmNl1Processor::BTN_FILTER_VEL, "VEL", 820.0f, 282.0f, 56.0f, 16.0f);
+
+    addKnob(nl1::NordLead1Board::ADC_AMP_ATK, "ATK",  978.0f,  68.0f, 30.0f, false, 0.02f);
+    addKnob(nl1::NordLead1Board::ADC_AMP_DEC, "DEC",  1032.0f, 68.0f, 30.0f, false, 0.48f);
+    addKnob(nl1::NordLead1Board::ADC_AMP_SUS, "SUS",  978.0f,  160.0f, 30.0f, false, 0.82f);
+    addKnob(nl1::NordLead1Board::ADC_AMP_REL, "REL",  1032.0f, 160.0f, 30.0f, false, 0.32f);
+    addKnob(nl1::NordLead1Board::ADC_GAIN,    "GAIN", 1004.0f, 252.0f, 34.0f, false, 0.86f);
+
+    displayRect_ = { 78.0f, 414.0f, 122.0f, 56.0f };
+    addBtn(OpenAmNl1Processor::BTN_STORE,     "STORE", 18.0f, 430.0f, 54.0f, 22.0f, ButtonAccent::StoreCrimson);
+    addBtn(OpenAmNl1Processor::BTN_PROG_DOWN, "DN",    206.0f, 422.0f, 32.0f, 18.0f);
+    addBtn(OpenAmNl1Processor::BTN_PROG_UP,   "UP",    242.0f, 422.0f, 32.0f, 18.0f);
+
+    const char* slotNames[4] = { "A", "B", "C", "D" };
     for (int i = 0; i < 4; ++i) {
-        const float sx = 55.0f + float(i) * 68.0f;
-        addLed(16 + i, "", sx + 30.0f, 224.0f);
-        addBtn(OpenAmNl1Processor::BTN_SLOT_A + i, slotNames[i], sx, 234.0f, 60.0f, 22.0f);
+        const float sx = 286.0f + float(i) * 46.0f;
+        addLed(16 + i, "", sx + 16.0f, 414.0f);
+        addBtn(OpenAmNl1Processor::BTN_SLOT_A + i, slotNames[i], sx, 426.0f, 38.0f, 18.0f);
     }
+    addBtn(OpenAmNl1Processor::BTN_SHIFT,  "SHIFT",  478.0f, 426.0f, 52.0f, 18.0f, ButtonAccent::ShiftWhiteFrame);
+    addBtn(OpenAmNl1Processor::BTN_MANUAL, "MANUAL", 536.0f, 426.0f, 58.0f, 18.0f);
+    addBtn(OpenAmNl1Processor::BTN_SPECIAL, "MORPH", 600.0f, 426.0f, 54.0f, 18.0f);
 
-    addLed(2, "", 153.0f, 270.0f);
-    addLed(1, "", 289.0f, 270.0f);
-    addBtn(OpenAmNl1Processor::BTN_SHIFT,   "SHIFT",  55.0f,  280.0f, 60.0f, 22.0f, ButtonAccent::ShiftWhiteFrame);
-    addBtn(OpenAmNl1Processor::BTN_MANUAL,  "MANUAL", 123.0f, 280.0f, 60.0f, 22.0f);
-    addBtn(OpenAmNl1Processor::BTN_STORE,   "STORE",  191.0f, 280.0f, 60.0f, 22.0f, ButtonAccent::StoreCrimson);
-    addBtn(OpenAmNl1Processor::BTN_SPECIAL, "MORPH",  259.0f, 280.0f, 60.0f, 22.0f);
+    addLed(23, "POLY",   230.0f, 470.0f, GlyphKind::None, true);
+    addLed(22, "LEGATO", 300.0f, 470.0f, GlyphKind::None, true);
+    addLed(21, "MONO",   372.0f, 470.0f, GlyphKind::None, true);
+    addBtn(OpenAmNl1Processor::BTN_VOICE_MODE, "MODE", 210.0f, 484.0f, 48.0f, 16.0f);
+    addLed(20, "", 460.0f, 470.0f);
+    addBtn(OpenAmNl1Processor::BTN_UNISON, "UNISON", 432.0f, 484.0f, 56.0f, 16.0f);
 
-    addLed(23, "POLY",   64.0f, 326.0f);
-    addLed(22, "LEGATO", 64.0f, 341.0f);
-    addLed(21, "MONO",   64.0f, 356.0f);
-    addBtn(OpenAmNl1Processor::BTN_VOICE_MODE, "MODE", 55.0f, 374.0f, 64.0f, 22.0f);
-
-    addLed(20, "", 157.0f, 358.0f);
-    addBtn(OpenAmNl1Processor::BTN_UNISON, "UNISON", 127.0f, 374.0f, 60.0f, 22.0f);
-
-    addKnob(nl1::NordLead1Board::ADC_PORTAMENTO, "PORTA", 225.0f, 352.0f, 40.0f, false, 0.0f);
-    addLed(24, "", 291.0f, 358.0f);
-    addBtn(OpenAmNl1Processor::BTN_PORTA_AUTO, "AUTO", 263.0f, 374.0f, 56.0f, 22.0f);
+    addKnob(nl1::NordLead1Board::ADC_PORTAMENTO, "PORTA", 540.0f, 476.0f, 26.0f, false, 0.0f);
+    addLed(24, "", 590.0f, 468.0f);
+    addBtn(OpenAmNl1Processor::BTN_PORTA_AUTO, "AUTO", 572.0f, 484.0f, 44.0f, 16.0f);
 
     const char* octLabels[5] = { "-2", "-1", "0", "+1", "+2" };
-    for (int i = 0; i < 5; ++i) {
-        addLed(25 + i, octLabels[i], 68.0f + float(i) * 27.0f, 440.0f, GlyphKind::None, true);
-    }
-    addBtn(OpenAmNl1Processor::BTN_OCT_DOWN, "OCT -", 55.0f,  454.0f, 64.0f, 22.0f);
-    addBtn(OpenAmNl1Processor::BTN_OCT_UP,   "OCT +", 125.0f, 454.0f, 64.0f, 22.0f);
+    for (int i = 0; i < 5; ++i)
+        addLed(25 + i, octLabels[i], 660.0f + float(i) * 26.0f, 466.0f, GlyphKind::None, true);
+    addBtn(OpenAmNl1Processor::BTN_OCT_DOWN, "OCT-", 646.0f, 484.0f, 46.0f, 16.0f);
+    addBtn(OpenAmNl1Processor::BTN_OCT_UP,   "OCT+", 696.0f, 484.0f, 46.0f, 16.0f);
 
-    const char* mwLabels[4] = { "FLT", "O2", "FM", "L1" };
-    for (int i = 0; i < 4; ++i) {
-        addLed(30 + i, mwLabels[i], 221.0f + float(i) * 28.0f, 440.0f, GlyphKind::None, true);
-    }
-    addBtn(OpenAmNl1Processor::BTN_MOD_WHEEL_DEST, "MOD WHEEL", 209.0f, 454.0f, 110.0f, 22.0f);
+    const char* mwLabels[4] = { "FLT", "OSC2", "FM", "LFO1" };
+    for (int i = 0; i < 4; ++i)
+        addLed(30 + i, mwLabels[i], 820.0f + float(i) * 46.0f, 466.0f, GlyphKind::None, true);
+    addBtn(OpenAmNl1Processor::BTN_MOD_WHEEL_DEST, "WHEEL", 808.0f, 484.0f, 150.0f, 16.0f);
 
-    // 2. LFO 1 / LFO 2 ARPEGGIATOR / MODULATION ENVELOPE (x = 346..644)
-    addKnob(nl1::NordLead1Board::ADC_LFO1_RATE, "RATE",   392.0f, 148.0f, 46.0f, false, 0.38f);
-    addKnob(nl1::NordLead1Board::ADC_LFO1_AMT,  "AMOUNT", 462.0f, 148.0f, 46.0f, false, 0.00f);
-    addLed(34, "", 520.0f, 119.0f, GlyphKind::WaveTri);
-    addLed(35, "", 520.0f, 137.0f, GlyphKind::WaveSaw);
-    addLed(36, "", 520.0f, 155.0f, GlyphKind::WaveSH);
-    addBtn(OpenAmNl1Processor::BTN_LFO1_WAVE, "WAVE", 507.0f, 175.0f, 58.0f, 22.0f);
-
-    addLed(38, "1+2",  582.0f, 116.0f);
-    addLed(39, "OSC2", 582.0f, 130.0f);
-    addLed(40, "FILT", 582.0f, 144.0f);
-    addLed(41, "PW",   582.0f, 158.0f);
-    addBtn(OpenAmNl1Processor::BTN_LFO1_DEST, "DEST", 573.0f, 175.0f, 60.0f, 22.0f);
-
-    addKnob(nl1::NordLead1Board::ADC_LFO2_RATE, "RATE",      392.0f, 287.0f, 46.0f, false, 0.45f);
-    addKnob(nl1::NordLead1Board::ADC_LFO2_AMT,  "RANGE/AMT", 468.0f, 287.0f, 46.0f, false, 0.00f);
-    addLed(10, "UP",    544.0f, 255.0f);
-    addLed(11, "DOWN",  544.0f, 269.0f);
-    addLed(12, "UP/DN", 544.0f, 283.0f);
-    addLed(13, "RAND",  544.0f, 297.0f);
-    addBtn(OpenAmNl1Processor::BTN_LFO2_ARP_MODE, "ARP / LFO 2", 528.0f, 314.0f, 105.0f, 22.0f);
-
-    addKnob(nl1::NordLead1Board::ADC_MOD_ENV_ATK, "ATTACK", 385.0f, 428.0f, 44.0f, false, 0.05f);
-    addKnob(nl1::NordLead1Board::ADC_MOD_ENV_DEC, "DECAY",  450.0f, 428.0f, 44.0f, false, 0.35f);
-    addKnob(nl1::NordLead1Board::ADC_MOD_ENV_AMT, "AMOUNT", 516.0f, 428.0f, 44.0f, true,  0.50f, "-", "+");
-    addLed(14, "OSC 2", 580.0f, 408.0f);
-    addLed(15, "FM",    580.0f, 428.0f);
-    addBtn(OpenAmNl1Processor::BTN_MOD_ENV_DEST, "DEST", 569.0f, 452.0f, 64.0f, 22.0f);
-
-    // 3. OSCILLATORS 1 & 2 (x = 656..962, y = 78..486)
-    addLed(3, "", 688.0f, 129.0f, GlyphKind::WaveTri);
-    addLed(4, "", 688.0f, 152.0f, GlyphKind::WaveSaw);
-    addLed(5, "", 688.0f, 175.0f, GlyphKind::WavePulse);
-    addBtn(OpenAmNl1Processor::BTN_OSC1_WAVE, "OSC 1", 672.0f, 198.0f, 64.0f, 24.0f);
-
-    addKnob(nl1::NordLead1Board::ADC_FM_AMT,  "FM AMT",  776.0f, 160.0f, 48.0f, false, 0.00f);
-    addKnob(nl1::NordLead1Board::ADC_OSC_PW,  "P.WIDTH", 848.0f, 160.0f, 48.0f, false, 0.50f);
-    addKnob(nl1::NordLead1Board::ADC_OSC_MIX, "OSC MIX", 920.0f, 160.0f, 48.0f, true,  0.50f, "1", "2");
-
-    addLed(6, "", 688.0f, 276.0f, GlyphKind::WaveTri);
-    addLed(7, "", 688.0f, 298.0f, GlyphKind::WaveSaw);
-    addLed(8, "", 688.0f, 320.0f, GlyphKind::WavePulse);
-    addLed(9, "", 688.0f, 342.0f, GlyphKind::WaveNoise);
-    addBtn(OpenAmNl1Processor::BTN_OSC2_WAVE, "OSC 2", 672.0f, 368.0f, 64.0f, 24.0f);
-
-    addKnob(nl1::NordLead1Board::ADC_OSC2_SEMI, "SEMITONES", 800.0f, 316.0f, 54.0f, true, 0.50f, "-24", "+24");
-    addKnob(nl1::NordLead1Board::ADC_OSC2_FINE, "FINE TUNE", 902.0f, 316.0f, 54.0f, true, 0.50f, "-50", "+50");
-
-    addLed(43, "", 748.0f, 430.0f);
-    addBtn(OpenAmNl1Processor::BTN_OSC_SYNC, "SYNC", 696.0f, 446.0f, 104.0f, 24.0f);
-    addLed(42, "", 874.0f, 430.0f);
-    addBtn(OpenAmNl1Processor::BTN_OSC2_KBD_TRACK, "KBD TRACK", 822.0f, 446.0f, 104.0f, 24.0f);
-
-    // 4. FILTER & FILTER ENVELOPE (x = 974..1276, y = 78..486)
-    addLed(44, "", 1004.0f, 129.0f, GlyphKind::FilterLP);
-    addLed(45, "", 1004.0f, 152.0f, GlyphKind::FilterBP);
-    addLed(46, "", 1004.0f, 175.0f, GlyphKind::FilterHP);
-    addBtn(OpenAmNl1Processor::BTN_FILTER_MODE, "MODE", 990.0f, 198.0f, 58.0f, 24.0f);
-
-    addKnob(nl1::NordLead1Board::ADC_FILT_FREQ,    "FREQUENCY", 1096.0f, 160.0f, 54.0f, false, 0.78f);
-    addKnob(nl1::NordLead1Board::ADC_FILT_RES,     "RESONANCE", 1172.0f, 160.0f, 46.0f, false, 0.12f);
-    addKnob(nl1::NordLead1Board::ADC_FILT_ENV_AMT, "ENV AMT",   1238.0f, 160.0f, 46.0f, false, 0.45f);
-
-    addKnob(nl1::NordLead1Board::ADC_FILT_ATK, "ATTACK",  1018.0f, 324.0f, 44.0f, false, 0.04f);
-    addKnob(nl1::NordLead1Board::ADC_FILT_DEC, "DECAY",   1089.0f, 324.0f, 44.0f, false, 0.42f);
-    addKnob(nl1::NordLead1Board::ADC_FILT_SUS, "SUSTAIN", 1160.0f, 324.0f, 44.0f, false, 0.55f);
-    addKnob(nl1::NordLead1Board::ADC_FILT_REL, "RELEASE", 1231.0f, 324.0f, 44.0f, false, 0.35f);
-
-    addLed(48, "", 1062.0f, 430.0f);
-    addBtn(OpenAmNl1Processor::BTN_FILTER_KBD, "KBD TRACK", 1010.0f, 446.0f, 104.0f, 24.0f);
-    addLed(47, "", 1188.0f, 430.0f);
-    addBtn(OpenAmNl1Processor::BTN_FILTER_VEL, "VELOCITY",  1136.0f, 446.0f, 104.0f, 24.0f);
-
-    // 5. AMPLIFIER (x = 1288..1480, y = 78..374) — lower-right exposes red steel brand corner
-    addKnob(nl1::NordLead1Board::ADC_AMP_ATK, "ATTACK",  1340.0f, 146.0f, 44.0f, false, 0.02f);
-    addKnob(nl1::NordLead1Board::ADC_AMP_DEC, "DECAY",   1428.0f, 146.0f, 44.0f, false, 0.48f);
-    addKnob(nl1::NordLead1Board::ADC_AMP_SUS, "SUSTAIN", 1340.0f, 228.0f, 44.0f, false, 0.82f);
-    addKnob(nl1::NordLead1Board::ADC_AMP_REL, "RELEASE", 1428.0f, 228.0f, 44.0f, false, 0.32f);
-    addKnob(nl1::NordLead1Board::ADC_GAIN,    "GAIN",    1384.0f, 325.0f, 46.0f, false, 0.86f, "0", "10");
-
-    // 6. LOWER PERFORMANCE DECK: Staggered Clavia Wooden Pitch Stick, Slim Stone Mod Wheel, 49-Key Fatar Keybed
-    controllerBayRect_ = { 34.0f,  508.0f, 234.0f, 188.0f };
-    pitchStickRect_    = { 70.0f,  516.0f,  96.0f,  66.0f };
-    modWheelRect_      = { 190.0f, 538.0f,  66.0f, 146.0f };
-    keybedRect_        = { 280.0f, 516.0f, 1202.0f, 180.0f };
+    controllerBayRect_ = { 14.0f,  512.0f, 250.0f, 202.0f };
+    pitchStickRect_    = { 36.0f,  528.0f, 100.0f,  68.0f };
+    modWheelRect_      = { 158.0f, 546.0f,  72.0f, 152.0f };
+    keybedRect_        = { 274.0f, 528.0f, 1230.0f, 186.0f };
 }
 
 juce::Rectangle<float> NordLead1Panel::pitchTroughRect() const {
@@ -600,46 +587,19 @@ void NordLead1Panel::setPreviewSnapshot(const OpenAmNl1Processor::UiSnapshot& pr
     repaint();
 }
 
-void NordLead1Panel::drawTopStudioBar(juce::Graphics& g) const {
+void NordLead1Panel::drawUtilityStrip(juce::Graphics& g) const {
     juce::ColourGradient barGrad(
-        pal::topBarTop, topBarRect_.getX(), topBarRect_.getY(),
-        pal::topBarBot, topBarRect_.getX(), topBarRect_.getBottom(), false);
+        juce::Colour(0xFF1A1C22), topBarRect_.getX(), topBarRect_.getY(),
+        juce::Colour(0xFF0C0D10), topBarRect_.getX(), topBarRect_.getBottom(), false);
     g.setGradientFill(barGrad);
     g.fillRect(topBarRect_);
-
-    g.setColour(juce::Colour(0x40FFFFFF));
+    g.setColour(juce::Colour(0xFF3A1216));
     g.fillRect(topBarRect_.getX(), topBarRect_.getY(), topBarRect_.getWidth(), 1.0f);
-    g.setColour(juce::Colour(0x10FFFFFF));
-    for (float brushY = topBarRect_.getY() + 3.0f; brushY < topBarRect_.getBottom() - 2.0f; brushY += 2.0f) {
-        g.drawHorizontalLine(int(brushY), topBarRect_.getX(), topBarRect_.getRight());
-    }
-    g.setColour(pal::chassisRedMid);
-    g.fillRect(topBarRect_.getX(), topBarRect_.getBottom() - 2.0f, topBarRect_.getWidth(), 2.0f);
 
-    g.setFont(makeFont(tfJostSemi_, 15.0f));
-    g.setColour(pal::inkBright);
-    g.drawText("OpenAM-NL1", 40, 6, 134, 26, juce::Justification::centredLeft);
-
-    // Hardware silicon status readout pill
-    const juce::Rectangle<float> pill(180.0f, 7.0f, 212.0f, 24.0f);
-    g.setColour(juce::Colour(0xFF090A0E));
-    g.fillRoundedRectangle(pill, 4.0f);
-    g.setColour(juce::Colour(0xFF2D313B));
-    g.drawRoundedRectangle(pill, 4.0f, 1.0f);
-
-    const juce::Colour dotCol = snap_.romLoaded ? pal::ledGreen : juce::Colour(0xFFFF464A);
-    g.setColour(dotCol.withAlpha(0.28f));
-    g.fillEllipse(pill.getX() + 6.0f, pill.getCentreY() - 5.5f, 11.0f, 11.0f);
-    g.setColour(dotCol);
-    g.fillEllipse(pill.getX() + 8.5f, pill.getCentreY() - 3.0f, 6.0f, 6.0f);
-
-    g.setFont(makeFont(tfMono_, 10.8f));
-    g.setColour(snap_.romLoaded ? juce::Colour(0xFFD6E8DE) : juce::Colour(0xFFFF9A9C));
-    juce::String hwInfo = "NO ROM - CLICK LOAD ROM";
-    if (snap_.romLoaded) {
-        hwInfo = snap_.expansion12Voice ? "68331 + 3x56002 | 12V | 98k" : "68331 + 1x56002 | 4V | 98k";
-    }
-    g.drawText(hwInfo, pill.withTrimmedLeft(20.0f).toNearestInt(), juce::Justification::centredLeft);
+    g.setFont(makeFont(tfJostSemi_, 11.0f));
+    g.setColour(juce::Colour(0xFFD7D9DE));
+    g.drawText("OpenAM-NL1", int(topBarRect_.getX() + 8.0f), int(topBarRect_.getY()), 110, int(topBarRect_.getHeight()),
+               juce::Justification::centredLeft);
 
     for (int i = 0; i < int(utilBtns_.size()); ++i) {
         const auto& ub = utilBtns_[size_t(i)];
@@ -649,12 +609,11 @@ void NordLead1Panel::drawTopStudioBar(juce::Graphics& g) const {
                                 || (ub.id == "scale125" && std::fabs(activeScale_ - 1.25f) < 0.05f);
         const bool isMode = (ub.id == "mode_12v");
 
-        juce::Colour topC(0xFF292D34);
-        juce::Colour botC(0xFF1B1E24);
-        juce::Colour borderC(0xFF474D58);
+        juce::Colour topC(0xFF2A2E36);
+        juce::Colour botC(0xFF16181C);
+        juce::Colour borderC(0xFF3E4450);
         if (hov) {
-            topC = juce::Colour(0xFF3A3F48);
-            botC = juce::Colour(0xFF272A31);
+            topC = juce::Colour(0xFF3A404A);
             borderC = juce::Colour(0xFF8C95A4);
         }
         if (isActiveScale) {
@@ -662,45 +621,35 @@ void NordLead1Panel::drawTopStudioBar(juce::Graphics& g) const {
             botC = juce::Colour(0xFF881118);
             borderC = juce::Colour(0xFFFF8288);
         }
-
         juce::ColourGradient bg(topC, ub.bounds.getX(), ub.bounds.getY(),
                                 botC, ub.bounds.getX(), ub.bounds.getBottom(), false);
         g.setGradientFill(bg);
-        g.fillRoundedRectangle(ub.bounds, 3.8f);
+        g.fillRoundedRectangle(ub.bounds, 3.0f);
         g.setColour(borderC);
-        g.drawRoundedRectangle(ub.bounds, 3.8f, 0.95f);
+        g.drawRoundedRectangle(ub.bounds, 3.0f, 0.8f);
 
         juce::String lbl = ub.label;
+        auto textRect = ub.bounds;
         if (isMode) {
-            lbl = snap_.expansion12Voice ? "12V EXPANSION" : "4V STOCK";
+            lbl = snap_.expansion12Voice ? "12V EXP" : "4V STOCK";
             const juce::Colour mDot = snap_.expansion12Voice ? pal::ledGreen : pal::ledAmber;
-            g.setColour(mDot.withAlpha(0.32f));
-            g.fillEllipse(ub.bounds.getX() + 5.0f, ub.bounds.getCentreY() - 5.0f, 10.0f, 10.0f);
             g.setColour(mDot);
-            g.fillEllipse(ub.bounds.getX() + 7.2f, ub.bounds.getCentreY() - 2.8f, 5.6f, 5.6f);
+            g.fillEllipse(ub.bounds.getX() + 6.0f, ub.bounds.getCentreY() - 3.0f, 6.0f, 6.0f);
+            textRect = ub.bounds.withTrimmedLeft(12.0f);
         }
-        g.setFont(makeFont(tfSemiBold_, 10.8f));
+        g.setFont(makeFont(tfSemiBold_, 9.4f));
         g.setColour(pal::inkBright);
-        const auto textRect = isMode ? ub.bounds.withTrimmedLeft(14.0f) : ub.bounds;
         g.drawText(lbl, textRect.toNearestInt(), juce::Justification::centred);
     }
 
-    // Recessed glass ruby-phosphor oscilloscope
     g.setColour(juce::Colour(0xFF070608));
-    g.fillRoundedRectangle(scopeRect_, 4.0f);
-    g.setColour(juce::Colour(0x1BFFFFFF));
-    g.drawHorizontalLine(int(scopeRect_.getCentreY()), scopeRect_.getX() + 2.0f, scopeRect_.getRight() - 2.0f);
-    for (int gx = 1; gx < 8; ++gx) {
-        const float x = scopeRect_.getX() + scopeRect_.getWidth() * float(gx) / 8.0f;
-        g.drawVerticalLine(int(x), scopeRect_.getY() + 3.0f, scopeRect_.getBottom() - 3.0f);
-    }
-
+    g.fillRoundedRectangle(scopeRect_, 2.0f);
     juce::Path wave;
     const float midY = scopeRect_.getCentreY();
-    const float ampY = scopeRect_.getHeight() * 0.42f;
+    const float ampY = scopeRect_.getHeight() * 0.38f;
     for (int i = 0; i < OpenAmNl1Processor::kScopeSize; ++i) {
-        const float x = scopeRect_.getX() + 3.0f
-                      + (scopeRect_.getWidth() - 6.0f) * float(i) / float(OpenAmNl1Processor::kScopeSize - 1);
+        const float x = scopeRect_.getX() + 2.0f
+                      + (scopeRect_.getWidth() - 4.0f) * float(i) / float(OpenAmNl1Processor::kScopeSize - 1);
         const float y = midY - std::clamp(snap_.scopeL[size_t(i)], -1.0f, 1.0f) * ampY;
         if (i == 0) {
             wave.startNewSubPath(x, y);
@@ -708,150 +657,80 @@ void NordLead1Panel::drawTopStudioBar(juce::Graphics& g) const {
         }
         wave.lineTo(x, y);
     }
-    g.setColour(juce::Colour(0x52FF2026));
-    g.strokePath(wave, juce::PathStrokeType(4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    g.setColour(juce::Colour(0xFFFF4A4E));
-    g.strokePath(wave, juce::PathStrokeType(1.55f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    g.setColour(juce::Colour(0x88FFD8D8));
-    g.strokePath(wave, juce::PathStrokeType(0.65f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.setColour(juce::Colour(0xFFFF3A3E));
+    g.strokePath(wave, juce::PathStrokeType(1.1f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-    g.setColour(juce::Colour(0x16FFFFFF));
-    g.fillRoundedRectangle(scopeRect_.withHeight(scopeRect_.getHeight() * 0.36f).reduced(1.5f, 1.0f), 2.5f);
-    g.setColour(juce::Colour(0xFF424652));
-    g.drawRoundedRectangle(scopeRect_, 4.0f, 1.0f);
-
-    // Segmented stereo peak meters
     auto drawSegMeter = [&](float y, float val, const char* ch) {
-        g.setFont(makeFont(tfMono_, 9.4f));
+        g.setFont(makeFont(tfMono_, 8.0f));
         g.setColour(juce::Colour(0xFFA6ACB8));
-        g.drawText(ch, int(meterRect_.getX()), int(y - 1.0f), 12, 10, juce::Justification::centredLeft);
-
-        const int segs = 26;
-        const float sx = meterRect_.getX() + 14.0f;
-        const float sw = (meterRect_.getWidth() - 14.0f) / float(segs);
+        g.drawText(ch, int(meterRect_.getX()), int(y), 10, 8, juce::Justification::centredLeft);
+        const int segs = 22;
+        const float sx = meterRect_.getX() + 12.0f;
+        const float sw = (meterRect_.getWidth() - 12.0f) / float(segs);
         const int litCount = int(std::lround(std::clamp(val, 0.0f, 1.0f) * float(segs)));
         for (int s = 0; s < segs; ++s) {
             const bool on = (s < litCount);
             juce::Colour col(0xFF2FE47E);
-            if (s >= 18) col = pal::ledAmber;
-            if (s >= 23) col = juce::Colour(0xFFFF2C32);
-            g.setColour(on ? col : col.withAlpha(0.14f));
-            g.fillRoundedRectangle(sx + float(s) * sw, y, sw - 2.0f, 8.0f, 1.4f);
+            if (s >= 15) col = pal::ledAmber;
+            if (s >= 19) col = juce::Colour(0xFFFF2C32);
+            g.setColour(on ? col : col.withAlpha(0.16f));
+            g.fillRect(sx + float(s) * sw, y, sw - 1.4f, 7.0f);
         }
     };
-    drawSegMeter(meterRect_.getY() + 2.0f,  snap_.peakL, "L");
-    drawSegMeter(meterRect_.getY() + 14.0f, snap_.peakR, "R");
-}
-
-void NordLead1Panel::drawTopFoldLip(juce::Graphics& g) const {
-    const float lipY = kTopBarH;
-    const float lipX = kCheekW;
-    const float lipW = float(kLogicalW) - kCheekW * 2.0f;
-
-    // Bent-steel upper bevel highlight & subtle sheet-metal crease
-    juce::ColourGradient foldG(
-        juce::Colour(0x66FFD2C8), lipX, lipY,
-        juce::Colour(0x00FFD2C8), lipX, lipY + 11.0f, false);
-    g.setGradientFill(foldG);
-    g.fillRect(lipX, lipY, lipW, 9.0f);
-
-    g.setColour(juce::Colour(0x58FFA29C));
-    g.fillRect(lipX, lipY + 0.5f, lipW, 1.2f);
-
-    g.setColour(juce::Colour(0x64240204));
-    g.fillRect(lipX, lipY + kFoldLipH - 1.8f, lipW, 1.8f);
-    g.setColour(juce::Colour(0x2EFFABA5));
-    g.fillRect(lipX, lipY + kFoldLipH, lipW, 1.0f);
-
-    for (float sx : { 176.0f, 760.0f, 1344.0f }) {
-        drawPhillipsScrew(g, { sx, lipY + 8.5f }, 4.0f);
-    }
-
-    // Authentic Nord Lead 1 rear-panel jack legends sized cleanly for legibility down to 75% scale
-    struct JackMark { float x; const char* text; };
-    static constexpr JackMark kJacks[] = {
-        { 98.0f,   "PHONES" },
-        { 258.0f,  "OUT L / MONO" },
-        { 372.0f,  "OUT R" },
-        { 518.0f,  "MIDI IN" },
-        { 614.0f,  "MIDI OUT" },
-        { 866.0f,  "CTRL PEDAL" },
-        { 976.0f,  "SUSTAIN" },
-        { 1154.0f, "PCMCIA" },
-        { 1430.0f, "POWER" }
-    };
-
-    g.setFont(makeFont(tfSemiBold_, 10.4f));
-    for (const auto& j : kJacks) {
-        g.setColour(juce::Colour(0x9CFFF2F2));
-        g.drawVerticalLine(int(j.x), lipY + 8.0f, lipY + 12.0f);
-        g.setColour(pal::inkLip);
-        g.drawText(j.text, int(j.x - 48.0f), int(lipY + 13.5f), 96, 13, juce::Justification::centred);
-    }
+    drawSegMeter(meterRect_.getY() + 1.0f, snap_.peakL, "L");
+    drawSegMeter(meterRect_.getY() + 10.0f, snap_.peakR, "R");
 }
 
 void NordLead1Panel::drawSectionFrame(juce::Graphics& g, juce::Rectangle<float> r,
                                       const juce::String& title, bool drawAdsrIcon) const {
-    // White silkscreen rule on flat powder coat. The title breaks the top edge,
-    // which is how the 1995 panel groups sections.
-    g.setColour(juce::Colour(0x38000000));
-    g.drawRoundedRectangle(r.translated(0.0f, 0.9f), 2.4f, 1.15f);
-    g.setColour(pal::silk);
-    g.drawRoundedRectangle(r, 2.4f, 1.2f);
-
-    auto font = makeFont(tfCondBold_, 12.2f);
-    font.setExtraKerningFactor(0.08f);
+    // Red hairline on the dark control field. The title breaks the top rule.
+    auto font = makeFont(tfCondBold_, 11.0f);
+    font.setExtraKerningFactor(0.14f);
     g.setFont(font);
     juce::GlyphArrangement titleGlyphs;
     titleGlyphs.addLineOfText(font, title, 0.0f, 0.0f);
-    const float titleW = std::min(titleGlyphs.getBoundingBox(0, -1, true).getWidth() + 12.0f, r.getWidth() - 16.0f);
-    const juce::Rectangle<float> titleR(r.getX() + 8.0f, r.getY() - 7.0f, titleW, 14.0f);
-    const float srcX = (titleR.getX() - kCheekW) * float(kTexScale);
-    const float srcY = (titleR.getY() - kTopBarH) * float(kTexScale);
-    g.drawImage(chassisCache_,
-                titleR.getX(), titleR.getY(), titleR.getWidth(), titleR.getHeight(),
-                srcX, srcY, titleR.getWidth() * float(kTexScale), titleR.getHeight() * float(kTexScale));
+    const float titleW = std::min(titleGlyphs.getBoundingBox(0, -1, true).getWidth() + 12.0f, r.getWidth() - 20.0f);
+    const float x = r.getX();
+    const float y = r.getY();
+    const float rw = r.getWidth();
+    const float rh = r.getHeight();
+    const float tx = x + 8.0f;
+    g.setColour(pal::ruleRed);
+    g.drawLine(x, y, tx, y, 1.2f);
+    g.drawLine(tx + titleW, y, x + rw, y, 1.2f);
+    g.drawLine(x + rw, y, x + rw, y + rh, 1.2f);
+    g.drawLine(x + rw, y + rh, x, y + rh, 1.2f);
+    g.drawLine(x, y + rh, x, y, 1.2f);
 
-    g.setColour(pal::inkShadow);
-    g.drawText(title, titleR.translated(0.6f, 0.8f).toNearestInt(), juce::Justification::centredLeft);
+    g.setColour(juce::Colour(0x99000000));
+    g.drawText(title, int(tx), int(y - 6.0f), int(titleW), 13, juce::Justification::centredLeft);
     g.setColour(pal::inkBright);
-    g.drawText(title, titleR.toNearestInt(), juce::Justification::centredLeft);
+    g.drawText(title, int(tx), int(y - 7.0f), int(titleW), 13, juce::Justification::centredLeft);
 
     if (!drawAdsrIcon) return;
-    drawMiniAdsrCurve(g, r.getRight() - 44.0f, r.getY() + 18.0f, 30.0f, 9.0f, pal::silk);
+    drawMiniAdsrCurve(g, r.getRight() - 36.0f, r.getY() + 16.0f, 24.0f, 8.0f, pal::silk);
 }
 
 void NordLead1Panel::drawBrandCorner(juce::Graphics& g) const {
-    const juce::Rectangle<float> area(1288.0f, 386.0f, 192.0f, 96.0f);
+    const juce::Rectangle<float> area(1088.0f, 150.0f, 400.0f, 150.0f);
 
-    auto wordmark = makeFont(tfJostSemi_, 26.0f);
-    wordmark.setExtraKerningFactor(0.16f);
+    auto wordmark = makeFont(tfJostSemi_, 52.0f);
+    wordmark.setExtraKerningFactor(0.18f);
     g.setFont(wordmark);
-    g.setColour(pal::inkShadow);
-    g.drawText("nord lead", area.withHeight(30.0f).translated(0.7f, 1.0f).toNearestInt(), juce::Justification::centred);
-    g.setColour(pal::inkBright);
-    g.drawText("nord lead", area.withHeight(30.0f).toNearestInt(), juce::Justification::centred);
+    g.setColour(juce::Colour(0xFF6A1014));
+    g.drawText("nord lead", area.withHeight(64.0f).translated(1.2f, 1.6f).toNearestInt(), juce::Justification::centred);
+    g.setColour(juce::Colour(0xFFF6F3F1));
+    g.drawText("nord lead", area.withHeight(64.0f).toNearestInt(), juce::Justification::centred);
 
     g.setColour(juce::Colour(0xD0F4F1EF));
-    g.fillRect(area.getCentreX() - 54.0f, area.getY() + 32.0f, 108.0f, 1.1f);
+    g.fillRect(area.getCentreX() - 92.0f, area.getY() + 66.0f, 184.0f, 1.2f);
 
-    g.setFont(makeFont(tfCondBold_, 10.0f));
-    g.setColour(pal::inkBright);
+    auto sub = makeFont(tfCondBold_, 13.0f);
+    sub.setExtraKerningFactor(0.22f);
+    g.setFont(sub);
+    g.setColour(juce::Colour(0xFFF4F1EF));
     g.drawText("VIRTUAL ANALOG",
-               int(area.getX()), int(area.getY() + 36.0f), int(area.getWidth()), 14,
-               juce::Justification::centred);
-
-    g.setFont(makeFont(tfCondBold_, 10.4f));
-    g.drawText("OpenAM-NL1",
-               int(area.getX()), int(area.getY() + 52.0f), int(area.getWidth()), 14,
-               juce::Justification::centred);
-
-    g.setFont(makeFont(tfMono_, 9.2f));
-    g.setColour(juce::Colour(0xE6F6EEEC));
-    const juce::String voiceTag = snap_.expansion12Voice ? "12-VOICE EXPANSION" : "4-VOICE STOCK";
-    const juce::String romTag = snap_.romLoaded ? "v2.70" : "NO ROM";
-    g.drawText(voiceTag + "  |  " + romTag,
-               int(area.getX()), int(area.getY() + 70.0f), int(area.getWidth()), 14,
+               int(area.getX()), int(area.getY() + 76.0f), int(area.getWidth()), 18,
                juce::Justification::centred);
 }
 
@@ -914,13 +793,13 @@ void NordLead1Panel::draw7SegDigit(juce::Graphics& g, juce::Rectangle<float> r, 
         if ((mask & kBits[i]) == 0) continue;
         if (emissive) {
             g.setColour(juce::Colour(0xFFFF4A42));
-            g.strokePath(segs[i], juce::PathStrokeType(6.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.strokePath(segs[i], juce::PathStrokeType(2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             g.setColour(juce::Colour(0xFFFFF6F3));
             g.fillPath(segs[i]);
             continue;
         }
-        g.setColour(juce::Colour(0x55FF241C));
-        g.strokePath(segs[i], juce::PathStrokeType(7.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setColour(juce::Colour(0x66FF241C));
+        g.strokePath(segs[i], juce::PathStrokeType(2.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         g.setColour(pal::rubyCore);
         g.fillPath(segs[i]);
         g.setColour(juce::Colour(0xCCFFF6F3));
@@ -1203,8 +1082,8 @@ void NordLead1Panel::drawNordKnob(juce::Graphics& g, const KnobItem& k, float va
     auto labelFont = makeFont(tfCondBold_, 10.6f);
     labelFont.setExtraKerningFactor(0.04f);
     g.setFont(labelFont);
-    const int labelX = int(c.x - rad - 22.0f);
-    const int labelW = int((rad + 22.0f) * 2.0f);
+    const int labelX = int(c.x - rad - 8.0f);
+    const int labelW = int((rad + 8.0f) * 2.0f);
     const int labelY = int(r.getBottom() + 6.0f);
     g.setColour(pal::inkShadow);
     g.drawText(k.label, labelX + 1, labelY + 1, labelW, 13, juce::Justification::centred);
@@ -1240,6 +1119,10 @@ void NordLead1Panel::drawTactileButton(juce::Graphics& g, const ButtonItem& b, b
     if (latched) {
         topC = juce::Colour(0xFF6A4A16);
         botC = juce::Colour(0xFF2A1C08);
+    }
+    if (b.accent == ButtonAccent::StoreCrimson && !latched) {
+        topC = juce::Colour(0xFFE23A32);
+        botC = juce::Colour(0xFF8E1418);
     }
     juce::ColourGradient grad(topC, cap.getX(), cap.getY(), botC, cap.getX(), cap.getBottom(), false);
     g.setGradientFill(grad);
@@ -1291,8 +1174,8 @@ void NordLead1Panel::drawControllerBay(juce::Graphics& g) const {
     g.fillPath(redCut);
 
     juce::ColourGradient bayGrad(
-        juce::Colour(0xFF2A2E36), r.getX(), r.getY(),
-        juce::Colour(0xFF12141A), r.getX(), r.getBottom(), false);
+        pal::panelTop, r.getX(), r.getY(),
+        pal::panelBot, r.getX(), r.getBottom(), false);
     g.setGradientFill(bayGrad);
     g.fillPath(cheek);
 
@@ -1712,67 +1595,36 @@ void NordLead1Panel::paint(juce::Graphics& windowG) {
     juce::Graphics g(frameImage_);
     g.fillAll(juce::Colour(0xFF100E10));
 
-    // 1. Pre-rendered 2x Clavia crimson bent-steel body
-    const juce::Rectangle<float> chassisDest(kCheekW, kTopBarH, float(kLogicalW) - kCheekW * 2.0f,
-                                             float(kLogicalH) - kTopBarH);
+    const float faceBottom = float(kLogicalH) - kUtilH;
+    const juce::Rectangle<float> chassisDest(kCheekW, 0.0f, float(kLogicalW) - kCheekW * 2.0f, faceBottom);
     g.drawImage(chassisCache_, chassisDest, juce::RectanglePlacement::stretchToFit);
 
-    // 2. Integrated top DAW bar & folded crimson top lip with rear jack legends
-    drawTopStudioBar(g);
-    drawTopFoldLip(g);
+    // Dark slate control field, the printed panel on the left of a Nord Lead 1.
+    const juce::Rectangle<float> field(16.0f, 10.0f, 1048.0f, 500.0f);
+    juce::ColourGradient fieldG(pal::panelTop, field.getX(), field.getY(),
+                                pal::panelBot, field.getX(), field.getBottom(), false);
+    g.setGradientFill(fieldG);
+    g.fillRect(field);
+    g.setColour(juce::Colour(0x66000000));
+    g.drawRect(field.expanded(1.0f), 2.0f);
+    g.setColour(juce::Colour(0x33FFFFFF));
+    g.drawRect(field, 1.0f);
 
-    // 3. White silkscreen section rules on the flat powder-coated panel
-    drawSectionFrame(g, { 40.0f,   78.0f, 294.0f, 408.0f }, "MASTER / PROGRAM / SLOTS");
-    drawSectionFrame(g, { 346.0f,  78.0f, 298.0f, 130.0f }, "LFO 1");
-    drawSectionFrame(g, { 346.0f, 217.0f, 298.0f, 130.0f }, "LFO 2 / ARPEGGIATOR");
-    drawSectionFrame(g, { 346.0f, 356.0f, 298.0f, 130.0f }, "MODULATION ENVELOPE", true);
-    drawSectionFrame(g, { 656.0f,  78.0f, 306.0f, 408.0f }, "OSCILLATORS 1 & 2");
-    drawSectionFrame(g, { 974.0f,  78.0f, 302.0f, 408.0f }, "FILTER & FILTER ENVELOPE");
-    drawSectionFrame(g, { 1288.0f, 78.0f, 192.0f, 296.0f }, "AMPLIFIER", true);
+    drawSectionFrame(g, { 22.0f, 16.0f, 68.0f, 118.0f }, "MASTER");
+    drawSectionFrame(g, { 96.0f, 16.0f, 292.0f, 118.0f }, "LFO 1");
+    drawSectionFrame(g, { 96.0f, 140.0f, 292.0f, 112.0f }, "LFO 2");
+    drawSectionFrame(g, { 96.0f, 258.0f, 292.0f, 122.0f }, "MOD ENV");
+    drawSectionFrame(g, { 396.0f, 16.0f, 268.0f, 364.0f }, "OSCILLATORS");
+    drawSectionFrame(g, { 672.0f, 16.0f, 270.0f, 364.0f }, "FILTER");
+    drawSectionFrame(g, { 950.0f, 16.0f, 106.0f, 364.0f }, "AMP", true);
+    drawSectionFrame(g, { 18.0f, 396.0f, 1040.0f, 108.0f }, "PROGRAM");
+
+    g.setFont(makeFont(tfCondBold_, 9.0f));
+    g.setColour(juce::Colour(0xD8F4F1EF));
+    g.drawText("MADE IN SWEDEN BY CLAVIA",
+               700, 348, 320, 12, juce::Justification::centredRight);
 
     drawBrandCorner(g);
-
-    // Internal silkscreen hairline sub-dividers aligned cleanly across columns
-    g.setColour(pal::moduleDivider);
-    g.drawHorizontalLine(211, 52.0f, 322.0f);
-    g.drawHorizontalLine(311, 52.0f, 322.0f);
-    g.drawHorizontalLine(406, 52.0f, 322.0f);
-    g.drawVerticalLine(197, 415.0f, 478.0f);
-    g.drawHorizontalLine(244, 668.0f, 950.0f);
-    g.drawHorizontalLine(406, 668.0f, 950.0f);
-    g.drawHorizontalLine(244, 986.0f, 1264.0f);
-    g.drawHorizontalLine(406, 986.0f, 1264.0f);
-    g.drawHorizontalLine(274, 1300.0f, 1468.0f);
-
-    // Filter Envelope sub-header & crisp white mini ADSR curve
-    g.setFont(makeFont(tfCondBold_, 10.6f));
-    g.setColour(pal::inkBright);
-    g.drawText("FILTER ENVELOPE", 990, 250, 134, 15, juce::Justification::centredLeft);
-    drawMiniAdsrCurve(g, 1226.0f, 262.0f, 34.0f, 8.5f, juce::Colour(0xE8FFFFFF));
-
-    // Amplifier output sub-header + live signal LED
-    g.setFont(makeFont(tfCondBold_, 10.6f));
-    g.setColour(pal::inkBright);
-    g.drawText("OUTPUT", 1302, 281, 90, 14, juce::Justification::centredLeft);
-    g.setFont(makeFont(tfCondBold_, 9.0f));
-    g.setColour(pal::inkMuted);
-    g.drawText("SIG", 1424, 281, 26, 14, juce::Justification::centredRight);
-    {
-        const float sig = std::max(snap_.peakL, snap_.peakR);
-        const bool activeSig = sig > 0.015f;
-        const bool clipSig = sig > 0.88f;
-        const juce::Point<float> sc(1458.0f, 288.0f);
-        g.setColour(juce::Colour(0x9C000000));
-        g.fillEllipse(sc.x - 4.5f, sc.y - 4.5f, 9.0f, 9.0f);
-        juce::Colour sigCol(0xFF1F3828);
-        if (activeSig) {
-            sigCol = clipSig ? juce::Colour(0xFFFF3238) : pal::ledGreen;
-            g.setColour(sigCol.withAlpha(0.38f));
-            g.fillEllipse(sc.x - 8.5f, sc.y - 8.5f, 17.0f, 17.0f);
-        }
-        g.setColour(sigCol);
-        g.fillEllipse(sc.x - 3.3f, sc.y - 3.3f, 6.6f, 6.6f);
-    }
 
     // 4. Recessed ruby 2-digit 7-segment display
     draw7SegDisplay(g, displayRect_);
@@ -1811,37 +1663,17 @@ void NordLead1Panel::paint(juce::Graphics& windowG) {
         g.drawText(l.label, int(l.pos.x + 8.0f), int(l.pos.y - 6.0f), 50, 12, juce::Justification::centredLeft);
     }
 
-    // 8. Lower recessed performance deck: stepped crimson overhang, controller bay, and 49-key keybed
-    g.setColour(pal::chassisRedDark);
-    g.fillRect(kCheekW, kDeckBottomY + 4.0f, float(kLogicalW) - kCheekW * 2.0f, 5.0f);
-    g.setColour(juce::Colour(0x38FFA8A4));
-    g.fillRect(kCheekW, kDeckBottomY + 2.5f, float(kLogicalW) - kCheekW * 2.0f, 1.5f);
-
-    const juce::Rectangle<float> keybedWell(274.0f, 507.0f, float(kLogicalW) - kCheekW - 274.0f, float(kLogicalH) - 507.0f);
+    const juce::Rectangle<float> keybedWell(274.0f, 516.0f, float(kLogicalW) - kCheekW - 274.0f, faceBottom - 516.0f);
     juce::ColourGradient wellG(
         juce::Colour(0xFF17191E), keybedWell.getX(), keybedWell.getY(),
         juce::Colour(0xFF0A0B0E), keybedWell.getX(), keybedWell.getBottom(), false);
     g.setGradientFill(wellG);
     g.fillRect(keybedWell);
 
-    g.setColour(juce::Colour(0x22FFFFFF));
-    g.fillRect(keybedWell.getX(), 697.5f, keybedWell.getWidth(), 1.0f);
-
-    juce::ColourGradient cheekDrop(juce::Colour(0x88000000), 274.0f, 507.0f,
-                                   juce::Colour(0x00000000), 283.0f, 507.0f, false);
-    g.setGradientFill(cheekDrop);
-    g.fillRect(274.0f, 507.0f, 9.0f, float(kLogicalH) - 507.0f);
-
-    // Unifying Clavia crimson bottom trim flange along the front base edge
-    g.setColour(pal::chassisRedMid);
-    g.fillRect(274.0f, float(kLogicalH - 5), float(kLogicalW) - kCheekW - 274.0f, 5.0f);
-    g.setColour(juce::Colour(0x38FFA6A0));
-    g.fillRect(274.0f, float(kLogicalH - 5), float(kLogicalW) - kCheekW - 274.0f, 1.0f);
-
     drawControllerBay(g);
     drawKeybed(g);
+    drawUtilityStrip(g);
 
-    // 9. Sculpted matte-black 1995 Nord Lead 1 end cheeks drawn flush on top
     g.drawImage(cheekLeftCache_, { 0.0f, 0.0f, kCheekW, float(kLogicalH) }, juce::RectanglePlacement::stretchToFit);
     g.drawImage(cheekRightCache_, { float(kLogicalW) - kCheekW, 0.0f, kCheekW, float(kLogicalH) }, juce::RectanglePlacement::stretchToFit);
 
@@ -1855,92 +1687,23 @@ void NordLead1Panel::paint(juce::Graphics& windowG) {
 }
 
 void NordLead1Panel::paintEmitters(juce::Graphics& g, float spread) const {
-    // Pink-white, not pure red: the panel is already saturated red, so a red-only
-    // halo clips and disappears. Green and blue are what read as light on the paint.
-    const float halo = 4.5f + spread * 8.0f;
-    const float core = 2.0f + spread * 1.4f;
-    const bool wide = spread > 0.6f;
+    // Only the lamps. A short red core stays on the dark field and does not lift the powder coat.
+    const float core = 1.6f + spread * 1.1f;
     for (const auto& led : leds_) {
         const bool lit = (led.logicalId >= 0 && led.logicalId < 49)
                       && ((snap_.ledMask & (1ULL << led.logicalId)) != 0);
         if (!lit) continue;
-        if (wide) {
-            g.setColour(juce::Colour(0xFFFF8A82));
-            g.fillEllipse(led.pos.x - halo, led.pos.y - halo, halo * 2.0f, halo * 2.0f);
-        }
-        g.setColour(juce::Colour(0xFFFFF7F4));
+        g.setColour(juce::Colour(0xFFFF2A24));
+        g.fillEllipse(led.pos.x - core * 1.8f, led.pos.y - core * 1.8f, core * 3.6f, core * 3.6f);
+        g.setColour(juce::Colour(0xFFFFF4F2));
         g.fillEllipse(led.pos.x - core, led.pos.y - core, core * 2.0f, core * 2.0f);
     }
 
-    if ((snap_.displayRaw[0] | snap_.displayRaw[1]) != 0) {
-        if (wide) {
-            g.setColour(juce::Colour(0xFFFF5C54));
-            g.fillRoundedRectangle(displayRect_.reduced(7.0f, 9.0f), 3.0f);
-        }
-        draw7SegDigit(g, { displayRect_.getX() + 25.0f, displayRect_.getY() + 9.0f, 34.0f, 44.0f },
-                      snap_.displayRaw[0], true);
-        draw7SegDigit(g, { displayRect_.getX() + 73.0f, displayRect_.getY() + 9.0f, 34.0f, 44.0f },
-                      snap_.displayRaw[1], true);
-    }
-
-    const float sig = std::max(snap_.peakL, snap_.peakR);
-    if (sig > 0.015f) {
-        g.setColour(sig > 0.88f ? juce::Colour(0xFFFF3238) : pal::ledGreen);
-        g.fillEllipse(1458.0f - core, 288.0f - core, core * 2.0f, core * 2.0f);
-    }
-
-    g.setColour(snap_.romLoaded ? pal::ledGreen : juce::Colour(0xFFFF3A3E));
-    g.fillEllipse(188.5f - core * 0.7f, 16.0f - core * 0.7f, core * 1.4f, core * 1.4f);
-
-    if (shiftLatched_ || morphLatched_) {
-        g.setColour(pal::ledAmber);
-        for (const auto& button : buttons_) {
-            const bool latched = (button.hwBit == OpenAmNl1Processor::BTN_SHIFT && shiftLatched_)
-                              || (button.hwBit == OpenAmNl1Processor::BTN_SPECIAL && morphLatched_);
-            if (!latched) continue;
-            const auto c = button.bounds.getCentre();
-            g.fillEllipse(c.x - core * 1.4f, c.y - core * 0.8f, core * 2.8f, core * 1.6f);
-        }
-    }
-
-    juce::Path wave;
-    const float midY = scopeRect_.getCentreY();
-    const float ampY = scopeRect_.getHeight() * 0.42f;
-    for (int i = 0; i < OpenAmNl1Processor::kScopeSize; ++i) {
-        const float x = scopeRect_.getX() + 3.0f
-                      + (scopeRect_.getWidth() - 6.0f) * float(i) / float(OpenAmNl1Processor::kScopeSize - 1);
-        const float y = midY - std::clamp(snap_.scopeL[size_t(i)], -1.0f, 1.0f) * ampY;
-        if (i == 0) {
-            wave.startNewSubPath(x, y);
-            continue;
-        }
-        wave.lineTo(x, y);
-    }
-    g.setColour(juce::Colour(0xFFFF2A30));
-    g.strokePath(wave, juce::PathStrokeType(1.4f + spread * 2.2f,
-                                             juce::PathStrokeType::curved,
-                                             juce::PathStrokeType::rounded));
-    g.setColour(juce::Colour(0xFFFFF0EC));
-    g.strokePath(wave, juce::PathStrokeType(0.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-
-    if (spread < 0.6f) return;
-
-    const int segs = 26;
-    const float segX = meterRect_.getX() + 14.0f;
-    const float segW = (meterRect_.getWidth() - 14.0f) / float(segs);
-    const float rows[2] = { meterRect_.getY() + 2.0f, meterRect_.getY() + 14.0f };
-    const float peaks[2] = { snap_.peakL, snap_.peakR };
-    for (int row = 0; row < 2; ++row) {
-        const int litCount = int(std::lround(std::clamp(peaks[row], 0.0f, 1.0f) * float(segs)));
-        for (int s = 0; s < litCount; ++s) {
-            juce::Colour col(0xFF3DDC78);
-            if (s >= 18) col = pal::ledAmber;
-            if (s >= 23) col = juce::Colour(0xFFFF2C32);
-            g.setColour(col);
-            const float x = segX + float(s) * segW + segW * 0.5f;
-            g.fillEllipse(x - 1.3f, rows[row] + 2.2f, 2.6f, 2.6f);
-        }
-    }
+    if ((snap_.displayRaw[0] | snap_.displayRaw[1]) == 0) return;
+    draw7SegDigit(g, { displayRect_.getX() + 18.0f, displayRect_.getY() + 6.0f, 36.0f, 44.0f },
+                  snap_.displayRaw[0], true);
+    draw7SegDigit(g, { displayRect_.getX() + 66.0f, displayRect_.getY() + 6.0f, 36.0f, 44.0f },
+                  snap_.displayRaw[1], true);
 }
 
 void NordLead1Panel::addEmissiveBloom(juce::Image& frame) {
@@ -1952,7 +1715,7 @@ void NordLead1Panel::addEmissiveBloom(juce::Image& frame) {
     }
 
     struct BloomPass { int radius; float gain; float spread; };
-    const BloomPass passes[] = { { 6, 0.78f, 1.0f }, { 2, 0.95f, 0.32f } };
+    const BloomPass passes[] = { { 2, 0.28f, 0.55f }, { 1, 0.62f, 0.0f } };
     for (const BloomPass& pass : passes) {
         bloomSrc_.clear(bloomSrc_.getBounds(), juce::Colours::black);
         {

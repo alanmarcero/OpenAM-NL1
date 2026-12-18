@@ -24,7 +24,7 @@ On startup, OpenAM-NL1 searches for a valid 512 KB ROM in this order:
 4. `<Documents>/OpenAM-NL1/roms/`
 5. `<Downloads>` (files matching `*Nord*Lead*1*.*`)
 
-You can also click **LOAD ROM** in the top bar or drag and drop a `.bin`, `.rom`, or `.zip` file onto the plugin window.
+You can also click **LOAD ROM** on the utility strip or drag and drop a `.bin`, `.rom`, or `.zip` file onto the plugin window.
 
 ## Emulated hardware architecture
 
@@ -36,13 +36,13 @@ You can also click **LOAD ROM** in the top bar or drag and drop a `.bin`, `.rom`
 | Non-volatile memory | 24C16 2 KB I2C EEPROM (`emu/I2cEeprom24C16.h`) | Bit-banged I2C on GPT Port GP. Blank EEPROMs are formatted automatically by Clavia's firmware on cold boot (`0xCB`/`0xCA` at `0x7FD..0x7FE`) and persisted in DAW plugin state. |
 | Front panel and keybed | 29-ch ADC, 32-bit button matrix, LED/7-seg latches, 49-key scanner (`emu/NordLead1Board.h/.cpp`) | Pipelined 8-bit ADC (`0x20200A`/`0x202800`) scanning 26 pots, Pitch Stick, Mod Wheel, and Control Pedal; 29 tactile buttons (`0x202000..0x202006`); 48 LEDs and 2-digit 7-seg driven directly from MCU latch writes (`0x202008`/`0x20200C`); 49-key dual-contact velocity keybed scanned at 4096 Hz. |
 | Synthesis DSP | 1x or 3x Motorola DSP56002 @ 56.623104 MHz (`emu/Dsp56002.h/.cpp`) | 24-bit fixed-point DSPs clocked via PLL (`PCTL = 0x7F001A`, x27 from 2.097152 MHz `ECLK`), outputting 98,304 Hz stereo SSI audio. Full 56-bit `A`/`B` accumulators, fractional `MPY/MAC`, hardware `DIV`, modulo AGU, `DO`/`REP` loops, dual `X:Y` parallel moves, `MOVEM` self-modifying P-RAM, internal 256-word Sine ROM, and HI08 Host Boot Mode 2. |
-| Hardware configurations | 12-Voice Expansion or 4-Voice Stock | 12-voice mode chains 3x DSP56002 over SSI (`DSP2 [FINAL, 500w] -> DSP1 [CHAIN, 490w] -> DSP0 [CHAIN, 490w] -> DAC`); 4-voice stock mode runs 1x DSP56002 (`DSP0 [FINAL, 500w] -> DAC`), switchable live from the top bar. |
+| Hardware configurations | 12-Voice Expansion or 4-Voice Stock | 12-voice mode chains 3x DSP56002 over SSI (`DSP2 [FINAL, 500w] -> DSP1 [CHAIN, 490w] -> DSP0 [CHAIN, 490w] -> DAC`); 4-voice stock mode runs 1x DSP56002 (`DSP0 [FINAL, 500w] -> DAC`), switchable live from the utility strip. |
 | Host audio output | 4-point cubic Hermite resampler + 5 Hz DC blocker | Converts Clavia's native 98,304 Hz 24-bit stream (removing the `0x000555` DAC anti-mute DC offset) to any DAW sample rate. |
 
 ## Front panel and DAW integration
 
-- Powder-coated Clavia crimson panel with white silkscreen section rules, matte-black end cheeks, folded top rim with rear jack legends, injection-molded knobs, rubber button caps, and a studio bloom pass on the LED lenses, 7-segment display, and scope. Horizontal sculpted beechwood Pitch Stick, speckled Swedish granite mod wheel, and a playable 49-key velocity keybed (mouse, DAW MIDI, or QWERTY `Z-M` / `Q-U`). Hover/drag value HUD and right-click reset menus stay on the knobs.
-- Integrated obsidian top utility bar with live ruby-phosphor oscilloscope, 26-segment stereo peak meters, 1-click **12V Expansion / 4V Stock** switcher, **LOAD ROM**, **LOAD .SYX**, **RESET**, and **75% / 100% / 125%** zoom controls (plus aspect-locked window resizing).
+- 1995 Nord Lead 1 face: signal-red powder coat, dark slate control field with red section rules, white silkscreen, matte-black knobs, rubber buttons, and a short bloom on the LED lenses and 7-segment display. The open red field carries the lowercase nord lead wordmark. Horizontal beechwood Pitch Stick, pale mod wheel, and a playable 49-key velocity keybed (mouse, DAW MIDI, or QWERTY `Z-M` / `Q-U`). Hover/drag value HUD and right-click reset menus stay on the knobs.
+- Plugin-only controls (LOAD ROM, 12V/4V, LOAD .SYX, RESET, scope, meters, 75/100/125 zoom) sit on a thin strip under the case, off the red face.
 - All 26 front-panel pots are DAW-automatable via APVTS, and the full 2 KB `24C16` EEPROM saves and restores inside DAW projects. Drop `.bin`, `.rom`, `.zip`, or `.syx` files directly onto the plugin window.
 
 ## Bundled presets

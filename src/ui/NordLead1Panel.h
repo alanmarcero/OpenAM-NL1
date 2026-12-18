@@ -12,7 +12,7 @@ namespace nl1ui {
 class NordLead1Panel : public juce::Component, private juce::Timer {
 public:
     static constexpr int kLogicalW = 1520;
-    static constexpr int kLogicalH = 716;
+    static constexpr int kLogicalH = 756;
 
     explicit NordLead1Panel(OpenAmNl1Processor& proc);
     ~NordLead1Panel() override;
@@ -100,8 +100,7 @@ private:
     void buildTextures();
     void buildLayout();
 
-    void drawTopStudioBar(juce::Graphics& g) const;
-    void drawTopFoldLip(juce::Graphics& g) const;
+    void drawUtilityStrip(juce::Graphics& g) const;
     void drawSectionFrame(juce::Graphics& g, juce::Rectangle<float> r, const juce::String& title, bool drawAdsrIcon = false) const;
     void drawBrandCorner(juce::Graphics& g) const;
     void draw7SegDisplay(juce::Graphics& g, juce::Rectangle<float> bezel) const;
