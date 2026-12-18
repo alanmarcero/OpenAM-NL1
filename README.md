@@ -45,6 +45,10 @@ You can also click **LOAD ROM** in the top bar or drag and drop a `.bin`, `.rom`
 - Integrated obsidian top utility bar with live ruby-phosphor oscilloscope, 26-segment stereo peak meters, 1-click **12V Expansion / 4V Stock** switcher, **LOAD ROM**, **LOAD .SYX**, **RESET**, and **75% / 100% / 125%** zoom controls (plus aspect-locked window resizing).
 - All 26 front-panel pots are DAW-automatable via APVTS, and the full 2 KB `24C16` EEPROM saves and restores inside DAW projects. Drop `.bin`, `.rom`, `.zip`, or `.syx` files directly onto the plugin window.
 
+## Bundled presets
+
+OpenAM-NL1 embeds **Alan M Bank A** (`presets/Alan_M_NL1_Bank_A.syx`), a read-only bank of 40 original patches authored by Alan Marcero and curated from his Nord Lead 2X bank (non-Ring-Mod, non-distortion programs), paired with display names from `presets/Alan_M_NL1_Bank_A_names.txt`. Clicking a patch in the Patch & Bank Browser sends that single 139-byte frame (`dev=0x0F`, Global MIDI Ch 16) into Slot A's edit buffer without overwriting User RAM `01–40` (requires a loaded user EPROM). See [presets/README.md](presets/README.md) for the SHA-256, patch list, and full-bank import notes.
+
 ## Hardware verification
 
 | Subsystem / metric | Measured result |
@@ -80,15 +84,17 @@ Outputs are written under `build/OpenAMNL1_artefacts/Release/` (`VST3/OpenAM-NL1
 ```bash
 ./build/test_68331
 ./build/test_dsp56002
+./build/test_presets
 ./build/test_nl1_hw roms/nord_lead_1_v270.bin
 ```
 
 - `test_68331` (no ROM required): checks MC68331 CPU32 arithmetic, `MULS.L`, `EXTB.L`, SR IPL handling, and 4-word Format-0 vectored interrupts / `RTE`.
 - `test_dsp56002` (no ROM required): checks internal Sine ROM, HI08 Host Boot Mode 2, fractional `MPY`/`MAC`, SSI TX output, Dual `X:Y` parallel moves, and modulo AGU wraparound.
+- `test_presets` (no ROM required): verifies `presets/Alan_M_NL1_Bank_A.syx` (5,560 bytes, 40 × 139-byte Clavia NL1 frames, `dev=0x0F`, 7-bit interior bytes, low-first nibble bounds) and its 40 matching patch names.
 - `test_nl1_hw` (requires user EPROM): boots v2.70 EPROM in both 12-voice expansion and 4-voice stock configurations, checking zero illegal opcodes, Pitch Stick calibration, A4 pitch, polyphonic synthesis, and real-time throughput.
 
 ## License
 
-Emulator and plugin source code are licensed under the [MIT License](LICENSE). Bundled UI fonts (`Archivo`, `Jost`, `JetBrains Mono`, `Michroma`) are licensed under the SIL Open Font License 1.1 (see `fonts/OFL-*.txt`).
+Emulator and plugin source code are licensed under the [MIT License](LICENSE). Bundled presets in `presets/` are original patches authored by Alan Marcero. Bundled UI fonts (`Archivo`, `Jost`, `JetBrains Mono`, `Michroma`) are licensed under the SIL Open Font License 1.1 (see `fonts/OFL-*.txt`).
 
 Nord Lead is a trademark of Clavia Digital Musical Instruments AB and is used solely for factual reference.

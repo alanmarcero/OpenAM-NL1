@@ -18,6 +18,7 @@ roms/
 *.rom
 *.eprom
 *.syx
+!presets/*.syx
 *.mid
 
 # Scratch / IDE

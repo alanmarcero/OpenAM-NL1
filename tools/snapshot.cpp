@@ -162,6 +162,26 @@ int runUiInteractionChecks() {
     panel.mouseUp(makeSyntheticMouse(&panel, modeBtn.getCentre()));
     check(proc.getUiSnapshot().expansion12Voice == initial12v, "12V/4V toggled back on second click");
 
+    // 1b. Bundled "Alan M Bank A" (read-only, 40 patches, preserved across rescan, safe without ROM)
+    proc.syncPatchBankManager();
+    const auto& banks = proc.patchBankManager().banks();
+    check(banks.size() == 3 && banks[0].name == "Alan M Bank A" && banks[0].readOnly
+              && banks[0].kind == suite::BankKind::Factory && banks[0].patches.size() == 40,
+          "Alan M Bank A is exposed read-only at top of bank list with 40 patches");
+    if (!banks.empty() && banks[0].patches.size() == 40) {
+        const auto& firstPatch = banks[0].patches.front();
+        const auto& lastPatch = banks[0].patches.back();
+        check(firstPatch.name == "BA Bass 2" && firstPatch.stdCategory == "Bass"
+                  && firstPatch.readOnly && firstPatch.contentHash != 0
+                  && lastPatch.name == "PLK Pluck 9" && lastPatch.stdCategory == "Pluck"
+                  && lastPatch.readOnly && lastPatch.contentHash != firstPatch.contentHash,
+              "Alan M Bank A exposes real patch names, categories, and distinct content hashes");
+        if (!proc.getUiSnapshot().romLoaded) {
+            check(!proc.loadPatch(firstPatch) && proc.currentPatchUri() == "nl1_hw::0",
+                  "Loading a bundled patch degrades gracefully without a ROM");
+        }
+    }
+
     // 2. Pitch Stick drag updates synchronously and springs back to 0.0 on mouseUp
     const auto trough = panel.pitchTroughRect();
     panel.mouseDown(makeSyntheticMouse(&panel, { trough.getCentreX() + 28.0f, trough.getCentreY() }));
@@ -396,6 +416,17 @@ int runUiInteractionChecks() {
         p1.prepareToPlay(48000.0, 512);
         check(p1.loadRomFile(probeRomFile), "Cold ROM file load succeeded");
         check(p1.getRomSha256().length() == 64 && p1.getRomCrc32Hex().length() == 8, "ROM SHA-256 & CRC32 computed");
+
+        const auto& p1Banks = p1.patchBankManager().banks();
+        if (!p1Banks.empty() && !p1Banks[0].patches.empty()) {
+            check(p1.loadPatch(p1Banks[0].patches.front())
+                      && p1.currentPatchUri() == "nl1_alan_m_bank_a::0"
+                      && p1.currentPatchName() == "BA Bass 2",
+                  "Loading a bundled patch updates active URI and name when ROM is loaded");
+            p1.uiSelectProgram(0);
+            check(p1.currentPatchUri() == "nl1_hw::0" && p1.currentPatchName() == "User 01",
+                  "Selecting a hardware program clears active bundled patch selection");
+        }
 
         // Tweak program + live knob edit + Lock Param + CC assignment + ExtendedSettings + A/B Compare
         p1.uiSelectProgram(27);
