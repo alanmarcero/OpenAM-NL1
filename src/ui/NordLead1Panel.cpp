@@ -1590,10 +1590,10 @@ void NordLead1Panel::drawFloatingHud(juce::Graphics& g) const {
 }
 
 void NordLead1Panel::paint(juce::Graphics& windowG) {
+    // Software images: the bloom edits pixels while g is still open, and Direct2D images
+    // defer drawing until the context closes, so a native frame shows only the bloom.
     if (frameImage_.getWidth() != kLogicalW || frameImage_.getHeight() != kLogicalH)
-        // Software images: bloom edits pixels while g is still open. Direct2D defers
-// drawing until the context closes, which would show only the bloom on Windows.
-frameImage_ = juce::Image(juce::Image::ARGB, kLogicalW, kLogicalH, true, juce::SoftwareImageType());
+        frameImage_ = juce::Image(juce::Image::ARGB, kLogicalW, kLogicalH, true, juce::SoftwareImageType());
     juce::Graphics g(frameImage_);
     g.fillAll(juce::Colour(0xFF100E10));
 
