@@ -50,6 +50,97 @@ static double estimatePitchHz(const std::vector<float>& buf, double sr) {
     return sr / refinedLag;
 }
 
+static void writeBe16(std::vector<uint8_t>& buf, size_t off, uint16_t v) {
+    buf[off] = uint8_t(v >> 8);
+    buf[off + 1] = uint8_t(v & 0xFFu);
+}
+
+static void writeBe32(std::vector<uint8_t>& buf, size_t off, uint32_t v) {
+    buf[off] = uint8_t((v >> 24) & 0xFFu);
+    buf[off + 1] = uint8_t((v >> 16) & 0xFFu);
+    buf[off + 2] = uint8_t((v >> 8) & 0xFFu);
+    buf[off + 3] = uint8_t(v & 0xFFu);
+}
+
+static bool testPitAndSciTiming() {
+    // Minimal MC68331 ROM exercising PIT (vec $40 -> $001000) and SCI RX (vec $42 -> $001020)
+    // Main code sets PICR/PITR/QILR/SCCR0/SCCR1, lowers SR IPL to 0, then loops on BRA.S -2.
+    auto makeRom = [](uint16_t pitr, uint16_t sccr0) {
+        std::vector<uint8_t> rom(nl1::NordLead1Board::kRomSize, 0xFF);
+        writeBe32(rom, 0x000, 0x00104000u); // SSP
+        writeBe32(rom, 0x004, 0x00000400u); // PC
+        writeBe32(rom, 0x100, 0x00001000u); // Vector $40: PIT ISR
+        writeBe32(rom, 0x108, 0x00001020u); // Vector $42: SCI ISR
+
+        size_t p = 0x0400;
+        auto emit16 = [&](uint16_t w) { writeBe16(rom, p, w); p += 2; };
+        auto emit32 = [&](uint32_t w) { writeBe32(rom, p, w); p += 4; };
+        // MOVE.W #$0540, ($FFFA22).L  (PICR: level 5, vec $40)
+        emit16(0x33FC); emit16(0x0540); emit32(0x00FFFA22u);
+        // MOVE.W #pitr, ($FFFA24).L   (PITR)
+        emit16(0x33FC); emit16(pitr); emit32(0x00FFFA24u);
+        // MOVE.W #$0642, ($FFFC04).L  (QILR/QIVR: SCI level 6, vec $42)
+        emit16(0x33FC); emit16(0x0642); emit32(0x00FFFC04u);
+        // MOVE.W #sccr0, ($FFFC08).L  (SCCR0: SCBR)
+        emit16(0x33FC); emit16(sccr0); emit32(0x00FFFC08u);
+        // MOVE.W #$0024, ($FFFC0A).L  (SCCR1: RIE | RE)
+        emit16(0x33FC); emit16(0x0024); emit32(0x00FFFC0Au);
+        // MOVE.W #$2000, SR           (enable interrupts)
+        emit16(0x46FC); emit16(0x2000);
+        // loop: NOP; BRA.S -4 (0x60FC)
+        emit16(0x4E71); emit16(0x60FC);
+
+        // PIT ISR @ $1000: ADDQ.L #1, ($100000).L; RTE
+        p = 0x1000;
+        emit16(0x52B9); emit32(0x00100000u);
+        emit16(0x4E73);
+
+        // SCI ISR @ $1020: MOVE.B ($FFFC0F).L, D0; ADDQ.L #1, ($100004).L; RTE
+        p = 0x1020;
+        emit16(0x1039); emit32(0x00FFFC0Fu);
+        emit16(0x52B9); emit32(0x00100004u);
+        emit16(0x4E73);
+        return rom;
+    };
+
+    auto runCase = [&](uint16_t pitr, uint16_t sccr0, double ms, int midiBytes,
+                       uint32_t& outPit, uint32_t& outSci) {
+        nl1::NordLead1Board b;
+        b.setExpansion12Voice(false);
+        auto rom = makeRom(pitr, sccr0);
+        if (!b.loadRom(rom.data(), rom.size())) return false;
+        for (int i = 0; i < midiBytes; ++i) b.sendMidiByte(uint8_t(0x90 + (i & 7)));
+        b.advanceMs(ms);
+        outPit = b.readRam32(0x100000u);
+        outSci = b.readRam32(0x100004u);
+        return b.cpu().illegalCount == 0;
+    };
+
+    // In 1000 ms @ 16,777,216 Hz: PITR=2 -> 4096 IRQs, PITR=4 -> 2048 IRQs, PITR=0 -> 0 IRQs
+    uint32_t pit2 = 0, pit4 = 0, pit0 = 0, pit512 = 0, sci17 = 0, sci9 = 0, sci0 = 0, dummy = 0;
+    bool ok = true;
+    ok &= runCase(0x0002u, 0x0011u, 100.0, 0, pit2, dummy);    // ~409
+    ok &= runCase(0x0004u, 0x0011u, 100.0, 0, pit4, dummy);    // ~204
+    ok &= runCase(0x0000u, 0x0011u, 100.0, 0, pit0, dummy);    // 0
+    ok &= runCase(0x0102u, 0x0011u, 500.0, 0, pit512, dummy);  // 8 Hz -> 4
+    // In 10 ms (167,772.16 cycles): SCCR0=17 (5440 cyc/byte) -> 30 bytes; SCCR0=9 (2880 cyc/byte) -> 58 bytes; SCCR0=0 -> 0
+    ok &= runCase(0x0000u, 0x0011u, 10.0, 80, dummy, sci17);
+    ok &= runCase(0x0000u, 0x0009u, 10.0, 80, dummy, sci9);
+    ok &= runCase(0x0000u, 0x0000u, 10.0, 80, dummy, sci0);
+
+    bool pass = ok
+        && (pit2 >= 405u && pit2 <= 412u)
+        && (pit4 >= 201u && pit4 <= 207u)
+        && (pit0 == 0u)
+        && (pit512 >= 3u && pit512 <= 5u)
+        && (sci17 >= 29u && sci17 <= 32u)
+        && (sci9 >= 56u && sci9 <= 60u)
+        && (sci0 == 0u);
+    std::printf("PIT/SCI timing checks: %s | PIT(2/4/0/102)=%u/%u/%u/%u SCI(17/9/0)=%u/%u/%u\n",
+        pass ? "PASS" : "FAIL", pit2, pit4, pit0, pit512, sci17, sci9, sci0);
+    return pass;
+}
+
 int main(int argc, char** argv) {
     std::string romPath = "roms/nord_lead_1_v270.bin";
     if (argc > 1) romPath = argv[1];
@@ -193,10 +284,44 @@ int main(int argc, char** argv) {
         std::chrono::duration<double>(f4_1 - f4_0).count(),
         board.getDetectedVoices(), rt4, rt4 * 100.0, 1.0 / rt4, peak4);
 
+    // Verify Mono-mode half-sample step budget (no dropped SSI TX timeouts @ kMaxHalfSteps=420)
+    bool monoOk = true;
+    {
+        nl1::NordLead1Board monoBoard(board);
+        monoBoard.sendMidiProgramChange(0, 40);
+        monoBoard.advanceMs(40.0);
+        monoBoard.sendMidiCC(0, 74, 127);
+        monoBoard.sendMidiCC(0, 42, 100);
+        monoBoard.sendMidiCC(0, 70, 127);
+        monoBoard.sendMidiNoteOn(0, 60, 127);
+        monoBoard.sendMidiNoteOn(0, 64, 127);
+        monoBoard.sendMidiNoteOn(0, 67, 127);
+        monoBoard.sendMidiNoteOn(0, 72, 127);
+        monoBoard.advanceMs(30.0);
+        uint64_t maxMonoSteps = 0;
+        for (int i = 0; i < 1024; ++i) {
+            monoBoard.dsp(0).writeP(0x0057u, 0x000000u);
+            monoBoard.dsp(0).writeP(0x00BEu, 0x000000u);
+            monoBoard.dsp(0).setSsiTxReady(true);
+            const uint64_t before = monoBoard.dsp(0).getTotalInstructions();
+            int32_t s0 = 0;
+            const bool ok = monoBoard.dsp(0).runUntilSsiTx(420, s0);
+            const uint64_t delta = monoBoard.dsp(0).getTotalInstructions() - before;
+            maxMonoSteps = std::max(maxMonoSteps, delta);
+            if (!ok) monoOk = false;
+        }
+        std::printf("4-Voice Mono SSI TX budget check: %s | maxSteps=%llu / 420\n",
+            monoOk ? "PASS" : "FAIL", static_cast<unsigned long long>(maxMonoSteps));
+    }
+
+    const bool pitSciOk = testPitAndSciTiming();
+
     bool pass = (board.cpu().illegalCount == 0)
              && (board.dsp(0).getUnknownOpCount() == 0)
              && (peak12 > 0.05f)
-             && (peak4 > 0.02f);
+             && (peak4 > 0.02f)
+             && monoOk
+             && pitSciOk;
     // Regression: negative/zero numFrames and null output guards
     {
         float sentinel = 1.25f;

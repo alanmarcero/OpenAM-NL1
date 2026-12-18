@@ -289,6 +289,205 @@ int main() {
         }
     }
 
+    // 5. Pass 1 regressions: NL1-P1-01 (NEG borrow), NL1-P1-02 (Host Command IPR/SR/unwind/fast-2word),
+    //    NL1-P1-04 (DO #0 / REP #0 == 65,536 iterations and REP step accounting)
+    {
+        // NL1-P1-01: NEG A (0x200036) and NEG B (0x20003E) borrow flag via step() and runUntilSsiTx()
+        constexpr int64_t kMin56 = static_cast<int64_t>(0xFF80000000000000ULL);
+        struct NegCase {
+            int64_t in;
+            uint16_t initSr;
+            int64_t expVal;
+            bool expC;
+            bool expZ;
+            bool expN;
+            bool expVL;
+            const char* label;
+        };
+        const NegCase negCases[] = {
+            { 0,      uint16_t(0x0300u | nl1::Dsp56002::SR_C), 0,      false, true,  false, false, "NEG 0 clears C and sets Z" },
+            { 1,      0x0300u,                                 -1,     true,  false, true,  false, "NEG +1 sets C and N" },
+            { kMin56, 0x0300u,                                 kMin56, true,  false, true,  true,  "NEG -2^55 sets C, V, L" },
+        };
+        for (int isB = 0; isB < 2; ++isB) {
+            const uint32_t negOp = isB ? 0x20003Eu : 0x200036u;
+            const uint32_t txOp  = isB ? 0x08CF2Fu : 0x08CE2Fu;
+            for (const auto& tc : negCases) {
+                for (int fast = 0; fast < 2; ++fast) {
+                    dsp.reset();
+                    dsp.writeP(0x0000u, negOp);
+                    dsp.writeP(0x0001u, txOp);
+                    dsp.hostWrite(0, 0x08u);
+                    if (isB) dsp.b_ = tc.in; else dsp.a_ = tc.in;
+                    dsp.sr_ = tc.initSr;
+                    if (fast) {
+                        int32_t dummy = 0;
+                        dsp.setSsiTxReady(true);
+                        CHECK(dsp.runUntilSsiTx(4, dummy), "NEG runUntilSsiTx emitted SSI TX");
+                    } else {
+                        dsp.step();
+                    }
+                    const int64_t got = isB ? dsp.b_ : dsp.a_;
+                    CHECK(got == tc.expVal, tc.label);
+                    CHECK(((dsp.sr_ & nl1::Dsp56002::SR_C) != 0) == tc.expC, tc.label);
+                    CHECK(((dsp.sr_ & nl1::Dsp56002::SR_Z) != 0) == tc.expZ, tc.label);
+                    CHECK(((dsp.sr_ & nl1::Dsp56002::SR_N) != 0) == tc.expN, tc.label);
+                    const uint16_t vlMask = nl1::Dsp56002::SR_V | nl1::Dsp56002::SR_L;
+                    CHECK(((dsp.sr_ & vlMask) == vlMask) == tc.expVL, tc.label);
+                }
+            }
+        }
+
+        auto configureHostIrq = [&](nl1::Dsp56002& d, uint32_t hcr, uint32_t ipr) {
+            d.writeP(0x0100u, 0x08B4A8u); // MOVEP #hcr, X:$FFE8 (HCR)
+            d.writeP(0x0101u, hcr);
+            d.writeP(0x0102u, 0x08B4BFu); // MOVEP #ipr, X:$FFFF (IPR)
+            d.writeP(0x0103u, ipr);
+            uint16_t savedPc = d.pc_;
+            d.pc_ = 0x0100u;
+            d.step();
+            d.step();
+            d.pc_ = savedPc;
+        };
+
+        // NL1-P1-02 (1): Host Command stays pending while masked (IPR=0x000C00, SR=0x0300),
+        //                 fires immediately when ANDI #$FE, MR lowers I1:I0 to 2 (step & runUntilSsiTx)
+        for (int fast = 0; fast < 2; ++fast) {
+            dsp.reset();
+            dsp.writeP(0x0000u, 0x080429u); // MOVEP X:$FFE9, X0 (read HSR while Host Command is masked)
+            dsp.writeP(0x0001u, 0x00FEB8u); // ANDI #$FE, MR (0x0300 -> 0x0200)
+            dsp.writeP(0x0002u, 0x08CE2Fu); // MOVEP A, X:$FFEF
+            dsp.writeP(0x0024u, 0x0D0040u); // Vector $12*2=$24: JSR $0040 (long host cmd)
+            dsp.writeP(0x0040u, 0x041039u); // MOVEC SR, X:$10 (capture raised I1:I0)
+            dsp.writeP(0x0041u, 0x000004u); // RTI
+            dsp.hostWrite(0, 0x08u);
+            configureHostIrq(dsp, 0x000004u, 0x000C00u); // HCR: HCIE=1, IPR: Host IPL=2 (encoded 3)
+            dsp.sr_ = 0x0300u;              // I1:I0 = 3 (masks Host IPL = 2)
+            dsp.hostWrite(1, 0x92u);        // CVR: HC=1, HV=$12
+            CHECK((dsp.hostRead(1) & 0x80u) != 0u, "Masked Host Command keeps CVR HC latched");
+            CHECK((dsp.getHostCmdCount() == 0u), "Masked Host Command does not fire prematurely");
+            dsp.writeX(0x0010u, 0x000000u);
+            if (fast) {
+                int32_t dummy = 0;
+                dsp.setSsiTxReady(true);
+                CHECK(dsp.runUntilSsiTx(8, dummy), "ANDI + Host Command runUntilSsiTx emitted TX");
+            } else {
+                dsp.step(); // MOVEP X:$FFE9, X0
+                CHECK((dsp.x0_ & 0x04u) != 0u && dsp.getHostCmdCount() == 0u,
+                      "HSR HCP (bit 2) stays set while Host Command is masked");
+                dsp.step(); // ANDI #$FE, MR
+            }
+            CHECK((dsp.x0_ & 0x04u) != 0u, "HSR HCP (bit 2) reflects pending Host Command");
+            CHECK(dsp.getHostCmdCount() == 1u && (dsp.hostRead(1) & 0x80u) == 0u,
+                  "Host Command fires immediately after ANDI #$FE, MR unmasks I1:I0");
+            CHECK(dsp.readX(0x0010u) == 0x0300u && dsp.sr_ == 0x0200u && dsp.pc_ == 0x0002u + (fast ? 1u : 0u) && dsp.sp_ == 0u,
+                  "Long Host Command raises I1:I0 to 3 during ISR and restores SR/PC/SP on RTI");
+        }
+
+        // NL1-P1-02 (2): IPR=0 keeps Host Command pending even when SR=0x0000
+        dsp.reset();
+        dsp.writeP(0x0000u, 0x000000u);
+        dsp.writeP(0x0024u, 0x200013u); // CLR A
+        dsp.hostWrite(0, 0x08u);
+        configureHostIrq(dsp, 0x000004u, 0x000000u); // HCIE=1, Host IPL disabled
+        dsp.sr_ = 0x0000u;
+        dsp.hostWrite(1, 0x92u);
+        dsp.step();
+        CHECK(dsp.getHostCmdCount() == 0u && (dsp.hostRead(1) & 0x80u) != 0u,
+              "IPR=0 keeps Host Command pending even when SR=0x0000");
+
+        // NL1-P1-02 (3): Long Host Command guard timeout unwinds PC, SR, SP, LA, LC cleanly
+        dsp.reset();
+        dsp.writeP(0x0000u, 0x000000u);
+        dsp.writeP(0x0024u, 0x0D0040u); // JSR $0040
+        dsp.writeP(0x0040u, 0x060480u); // DO #4, $0042 (mutates SP/LA/LC/SR_LF before hanging)
+        dsp.writeP(0x0041u, 0x000042u);
+        dsp.writeP(0x0042u, 0x0C0042u); // JMP $0042 (never hits RTI)
+        dsp.hostWrite(0, 0x08u);
+        configureHostIrq(dsp, 0x000004u, 0x000C00u);
+        dsp.sr_ = 0x0200u;
+        dsp.pc_ = 0x0005u;
+        dsp.sp_ = 2u;
+        dsp.la_ = 0x0033u;
+        dsp.lc_ = 0x0007u;
+        dsp.hostWrite(1, 0x92u);
+        CHECK(dsp.getHostCmdCount() == 1u && dsp.pc_ == 0x0005u && dsp.sr_ == 0x0200u &&
+              dsp.sp_ == 2u && dsp.la_ == 0x0033u && dsp.lc_ == 0x0007u,
+              "Long Host Command timeout unwinds PC/SR/SP/LA/LC cleanly");
+
+        // NL1-P1-02 (4): Fast Host Command where w0 consumes w1 as an extension word does not execute w1
+        dsp.reset();
+        dsp.writeP(0x0024u, 0x44F400u); // MOVE #$xxxxxx, X0 (consumes w1)
+        dsp.writeP(0x0025u, 0x200013u); // w1 immediate value (would be CLR A if re-executed!)
+        dsp.hostWrite(0, 0x08u);
+        dsp.a_ = int64_t(0x123456) << 24;
+        dsp.x0_ = 0u;
+        configureHostIrq(dsp, 0x000004u, 0x000C00u);
+        dsp.sr_ = 0x0200u;
+        dsp.pc_ = 0x0010u;
+        dsp.hostWrite(1, 0x92u);
+        CHECK(dsp.x0_ == 0x200013u && dsp.a_ == (int64_t(0x123456) << 24) && dsp.pc_ == 0x0010u,
+              "Fast Host Command skips w1 when w0 consumed it as an extension word");
+
+        // NL1-P1-04 (1): DO #0, end executes exactly 65,536 iterations (step & runUntilSsiTx)
+        for (int fast = 0; fast < 2; ++fast) {
+            dsp.reset();
+            dsp.writeP(0x0000u, 0x060080u); // DO #0, $0002 (65,536 iterations)
+            dsp.writeP(0x0001u, 0x000002u);
+            dsp.writeP(0x0002u, 0x200020u); // ADD X, A
+            dsp.writeP(0x0003u, 0x08CE2Fu); // MOVEP A, X:$FFEF
+            dsp.hostWrite(0, 0x08u);
+            dsp.a_ = 0;
+            dsp.x1_ = 0;
+            dsp.x0_ = 1;
+            if (fast) {
+                int32_t dummy = 0;
+                dsp.setSsiTxReady(true);
+                CHECK(dsp.runUntilSsiTx(70000, dummy), "DO #0 runUntilSsiTx reached SSI TX");
+            } else {
+                for (int i = 0; i < 65537; ++i) dsp.step();
+            }
+            CHECK(dsp.a_ == 65536LL && dsp.pc_ == 0x0003u + (fast ? 1u : 0u) && (dsp.sr_ & nl1::Dsp56002::SR_LF) == 0u,
+                  "DO #0 executes exactly 65,536 iterations");
+        }
+
+        // NL1-P1-04 (2): REP #0 executes exactly 65,536 iterations without double-counting totalInstructions_
+        for (int fast = 0; fast < 2; ++fast) {
+            dsp.reset();
+            dsp.writeP(0x0000u, 0x0600A0u); // REP #0 (65,536 iterations)
+            dsp.writeP(0x0001u, 0x200020u); // ADD X, A
+            dsp.writeP(0x0002u, 0x08CE2Fu); // MOVEP A, X:$FFEF
+            dsp.hostWrite(0, 0x08u);
+            dsp.a_ = 0;
+            dsp.x1_ = 0;
+            dsp.x0_ = 1;
+            const uint64_t before = dsp.getTotalInstructions();
+            if (fast) {
+                int32_t dummy = 0;
+                dsp.setSsiTxReady(true);
+                CHECK(dsp.runUntilSsiTx(70000, dummy), "REP #0 runUntilSsiTx reached SSI TX");
+            } else {
+                dsp.step(); // REP #0
+                dsp.step(); // ADD X, A x 65,536
+                dsp.step(); // MOVEP
+            }
+            CHECK(dsp.a_ == 65536LL && (dsp.getTotalInstructions() - before) == 65538u,
+                  "REP #0 executes 65,536 iterations with exact instruction count");
+        }
+
+        // NL1-P1-04 (3): runUntilSsiTx(10, out) stops after REP #24; NOP instead of miscounting as 1 step
+        dsp.reset();
+        dsp.writeP(0x0000u, 0x0618A0u); // REP #24
+        dsp.writeP(0x0001u, 0x000000u); // NOP
+        dsp.writeP(0x0002u, 0x08CE2Fu); // MOVEP A, X:$FFEF
+        dsp.hostWrite(0, 0x08u);
+        int32_t repOut = 123;
+        dsp.setSsiTxReady(true);
+        const uint64_t beforeRep = dsp.getTotalInstructions();
+        CHECK(!dsp.runUntilSsiTx(10, repOut) && repOut == 0 && (dsp.getTotalInstructions() - beforeRep) == 25u,
+              "runUntilSsiTx(10) stops after REP #24; NOP and counts 25 steps");
+    }
+
     std::printf("test_dsp56002: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;
 }
