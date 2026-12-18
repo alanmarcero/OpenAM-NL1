@@ -151,6 +151,32 @@ int runUiInteractionChecks() {
         }
     };
 
+    // 0. Startup default patch selection (checked before mode_12v reboot clears activeBundledSlot_)
+    check(proc.getNumPrograms() == 99, "getNumPrograms() remains 99");
+    if (proc.getUiSnapshot().romLoaded) {
+        check(proc.currentPatchUri() == "nl1_alan_m_bank_a::0" && proc.currentPatchName() == "BA Bass 2"
+                  && !proc.isPatchDirty(),
+              "Startup with ROM selects bundled slot 0 (BA Bass 2) without marking patch dirty");
+        check(!proc.lastSessionForTesting().isDirty() && proc.patchBankManager().recents().isEmpty(),
+              "Startup default patch load does not dirty LastSessionState or record recents");
+        juce::String toolbarPatchText;
+        for (int i = 0; i < ed->getNumChildComponents() && toolbarPatchText.isEmpty(); ++i) {
+            if (auto* child = ed->getChildComponent(i)) {
+                for (int j = 0; j < child->getNumChildComponents(); ++j) {
+                    if (auto* btn = dynamic_cast<juce::TextButton*>(child->getChildComponent(j));
+                        btn != nullptr && btn->getTitle() == "Patch Browser") {
+                        toolbarPatchText = btn->getButtonText();
+                        break;
+                    }
+                }
+            }
+        }
+        check(toolbarPatchText == "BA Bass 2  v", "Editor toolbar shows BA Bass 2 immediately on ROM startup");
+    } else {
+        check(proc.currentPatchUri() == "nl1_hw::0" && !proc.isPatchDirty(),
+              "No-ROM startup stays safely on hardware slot 0");
+    }
+
     // 1. 12V / 4V button toggles cleanly even with no ROM loaded
     const auto modeBtn = panel.utilButtonBounds("mode_12v");
     check(!modeBtn.isEmpty(), "mode_12v button bounds exist");
@@ -179,6 +205,10 @@ int runUiInteractionChecks() {
         if (!proc.getUiSnapshot().romLoaded) {
             check(!proc.loadPatch(firstPatch) && proc.currentPatchUri() == "nl1_hw::0",
                   "Loading a bundled patch degrades gracefully without a ROM");
+            proc.stepPatch(-1);
+            check(proc.currentPatchUri() == "nl1_hw::98", "stepPatch wraps hardware 0..98 without a ROM");
+            proc.stepPatch(1);
+            check(proc.currentPatchUri() == "nl1_hw::0", "stepPatch wraps back to hardware 0 without a ROM");
         }
     }
 
@@ -415,17 +445,49 @@ int runUiInteractionChecks() {
         OpenAmNl1Processor p1;
         p1.prepareToPlay(48000.0, 512);
         check(p1.loadRomFile(probeRomFile), "Cold ROM file load succeeded");
+        check(p1.currentPatchUri() == "nl1_alan_m_bank_a::0" && p1.currentPatchName() == "BA Bass 2",
+              "Interactive loadRomFile selects bundled slot 0 (BA Bass 2)");
         check(p1.getRomSha256().length() == 64 && p1.getRomCrc32Hex().length() == 8, "ROM SHA-256 & CRC32 computed");
 
+        p1.stepPatch(-1);
+        check(p1.currentPatchUri() == "nl1_alan_m_bank_a::39" && p1.currentPatchName() == "PLK Pluck 9",
+              "stepPatch(-1) wraps bundled slot 0 to 39 (PLK Pluck 9)");
+        p1.stepPatch(1);
+        check(p1.currentPatchUri() == "nl1_alan_m_bank_a::0" && p1.currentPatchName() == "BA Bass 2",
+              "stepPatch(1) wraps bundled slot 39 back to 0 (BA Bass 2)");
+        p1.stepPatch(1);
+        check(p1.currentPatchUri() == "nl1_alan_m_bank_a::1" && p1.currentPatchName() == "BA Bass 6",
+              "stepPatch(1) advances bundled slot 0 to 1 (BA Bass 6)");
+
+        const auto noopSyx = tmpDir.getChildFile("noop.syx");
+        const uint8_t noopBytes[4] = { 0xF0u, 0x33u, 0x0Fu, 0xF7u };
+        noopSyx.replaceWithData(noopBytes, sizeof(noopBytes));
+        check(p1.loadSysexFile(noopSyx) && p1.currentPatchUri() == "nl1_hw::0",
+              "loadSysexFile clears active bundled patch selection");
+
         const auto& p1Banks = p1.patchBankManager().banks();
-        if (!p1Banks.empty() && !p1Banks[0].patches.empty()) {
-            check(p1.loadPatch(p1Banks[0].patches.front())
-                      && p1.currentPatchUri() == "nl1_alan_m_bank_a::0"
-                      && p1.currentPatchName() == "BA Bass 2",
-                  "Loading a bundled patch updates active URI and name when ROM is loaded");
+        if (!p1Banks.empty() && p1Banks[0].patches.size() > 5) {
+            check(p1.loadPatch(p1Banks[0].patches[5])
+                      && p1.currentPatchUri() == "nl1_alan_m_bank_a::5"
+                      && p1.currentPatchName() == "BA Bass 13",
+                  "Loading bundled slot 5 updates active URI and name when ROM is loaded");
+            juce::MemoryBlock bundledBlob;
+            p1.getStateInformation(bundledBlob);
+            OpenAmNl1Processor pBundled;
+            pBundled.prepareToPlay(48000.0, 512);
+            pBundled.setStateInformation(bundledBlob.getData(), int(bundledBlob.getSize()));
+            check(pBundled.currentPatchUri() == "nl1_alan_m_bank_a::5" && pBundled.currentPatchName() == "BA Bass 13",
+                  "State round-trip restores active bundled slot 5");
+
             p1.uiSelectProgram(0);
             check(p1.currentPatchUri() == "nl1_hw::0" && p1.currentPatchName() == "User 01",
                   "Selecting a hardware program clears active bundled patch selection");
+            p1.stepPatch(-1);
+            check(p1.currentPatchUri() == "nl1_hw::98" && p1.getCurrentProgram() == 98,
+                  "stepPatch(-1) wraps hardware program 0 to 98");
+            p1.stepPatch(1);
+            check(p1.currentPatchUri() == "nl1_hw::0" && p1.getCurrentProgram() == 0,
+                  "stepPatch(1) wraps hardware program 98 back to 0");
         }
 
         // Tweak program + live knob edit + Lock Param + CC assignment + ExtendedSettings + A/B Compare
@@ -457,7 +519,9 @@ int runUiInteractionChecks() {
         pCold.prepareToPlay(48000.0, 512);
         pCold.setStateInformation(stateBlob.getData(), int(stateBlob.getSize()));
         check(pCold.getUiSnapshot().romLoaded, "Cold setStateInformation loads saved ROM without early-return bug");
-        check(pCold.getCurrentProgram() == 27, "Cold setStateInformation restores program index 27");
+        check(pCold.getCurrentProgram() == 27 && pCold.currentPatchUri() == "nl1_hw::27"
+                  && pCold.currentPatchName() == "User 28",
+              "Cold setStateInformation restores hardware program 27 overriding startup default");
         check(std::fabs(pCold.apvts().getRawParameterValue("filt_freq")->load() - 0.67f) < 0.01f,
               "Cold setStateInformation preserves live unsaved APVTS knob edit");
         check(std::fabs(pCold.apvts().getRawParameterValue("filt_res")->load() - 0.81f) < 0.01f,
@@ -486,7 +550,8 @@ int runUiInteractionChecks() {
         {
             OpenAmNl1Processor psB;
             psB.lastSessionForTesting().enableForTesting(sessFile);
-            check(psB.getCurrentProgram() == 14, "LastSessionState recalls program index across restart");
+            check(psB.getCurrentProgram() == 14 && psB.currentPatchUri() == "nl1_hw::14",
+                  "LastSessionState recalls hardware program overriding startup default");
             check(std::fabs(psB.apvts().getRawParameterValue("amp_rel")->load() - 0.77f) < 0.01f,
                   "LastSessionState recalls knob edits across restart");
         }

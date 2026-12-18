@@ -45,14 +45,8 @@ OpenAmNl1Editor::OpenAmNl1Editor(OpenAmNl1Processor& proc)
 
     suite::SuiteToolbar::Callbacks tbCb;
     tbCb.onOpenBrowser = [this]() { openPatchBrowserOverlay(); };
-    tbCb.onPrevPatch = [this]() {
-        const int cur = proc_.getCurrentProgram();
-        proc_.uiSelectProgram(cur > 0 ? cur - 1 : 98);
-    };
-    tbCb.onNextPatch = [this]() {
-        const int cur = proc_.getCurrentProgram();
-        proc_.uiSelectProgram((cur + 1) % 99);
-    };
+    tbCb.onPrevPatch = [this]() { proc_.stepPatch(-1); };
+    tbCb.onNextPatch = [this]() { proc_.stepPatch(1); };
     tbCb.onUndo = [this]() { proc_.performUndo(); panel_.refreshSnapshot(); };
     tbCb.onRedo = [this]() { proc_.performRedo(); panel_.refreshSnapshot(); };
     tbCb.onSelectAb = [this](int slot) { proc_.selectAbSlot(slot); panel_.refreshSnapshot(); };
