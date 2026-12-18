@@ -709,6 +709,8 @@ NL1_COLD_ABI void Dsp56002::writePeriphX(uint16_t addr, uint32_t v) {
 void Dsp56002::serviceHostCommand() {
     if (!(cvr_ & 0x80u)) return;
     if (!(hcr_ & 0x04u)) return; // HCIE must be enabled
+    const uint8_t hostIpl = uint8_t((ipr_ >> 10) & 3u);
+    if (hostIpl == 0u || ((sr_ >> 8) & 3u) >= hostIpl) return;
     // Clear HC flag immediately as DSP acknowledges the Host Command
     uint16_t vec = uint16_t((cvr_ & 0x1Fu) * 2u);
     cvr_ &= 0x7Fu;
@@ -722,10 +724,17 @@ void Dsp56002::serviceHostCommand() {
         uint16_t target = (w0 == 0x0BF080u) ? uint16_t(w1 & 0xFFFFu) : uint16_t(w0 & 0x0FFFu);
         uint16_t savedPc = pc_;
         uint16_t savedSr = sr_;
+        uint8_t savedSp = sp_;
+        uint16_t savedLa = la_;
+        uint16_t savedLc = lc_;
         stackPush(savedPc, savedSr);
+        // Mask equal and lower priority interrupts (DSP56002 encodes I1:I0 = IPL + 1 = hostIpl)
+        sr_ = uint16_t((sr_ & ~0x0300u) | (uint16_t(hostIpl) << 8));
         pc_ = target;
         // Execute the long interrupt handler to RTI synchronously so host command finishes atomically
+        bool hitRti = false;
         for (int guard = 0; guard < 128; ++guard) {
+            uint16_t curPc = pc_;
             uint32_t ins = pMem_[pc_++] & 0xFFFFFFu;
             totalInstructions_++;
             if (ins == 0x000004u) { // RTI
@@ -733,19 +742,39 @@ void Dsp56002::serviceHostCommand() {
                 stackPop(retPc, retSr);
                 pc_ = retPc;
                 sr_ = retSr;
+                hitRti = true;
                 break;
             }
             execInstruction(ins, false);
             // Handle REP inside long interrupt (e.g. P:$1F0: rep #6; nop)
             if (repActive_) {
+                curPc = pc_;
                 uint32_t repOp = pMem_[pc_++] & 0xFFFFFFu;
-                uint16_t cnt = repCount_;
+                uint32_t iters = (repCount_ == 0u) ? 65536u : uint32_t(repCount_);
                 repActive_ = false;
-                for (uint16_t r = 0; r < cnt; ++r) {
+                for (uint32_t r = 0; r < iters; ++r) {
                     totalInstructions_++;
                     execInstruction(repOp, false);
                 }
             }
+            if ((sr_ & SR_LF) && curPc == la_) {
+                if (lc_ != 1u) {
+                    lc_--;
+                    pc_ = ssh_[sp_];
+                } else {
+                    uint16_t d1, d2;
+                    stackPop(d1, d2);
+                    sr_ = uint16_t((sr_ & ~SR_LF) | (d2 & SR_LF));
+                    stackPop(la_, lc_);
+                }
+            }
+        }
+        if (!hitRti) {
+            pc_ = savedPc;
+            sr_ = savedSr;
+            sp_ = savedSp;
+            la_ = savedLa;
+            lc_ = savedLc;
         }
     } else {
         // 2-word Fast Interrupt: execute w0 and w1 without altering main PC/SR/stack!
@@ -753,7 +782,7 @@ void Dsp56002::serviceHostCommand() {
         pc_ = vec + 1u;
         totalInstructions_++;
         execInstruction(w0, true);
-        if (w1 != 0x000000u) {
+        if (pc_ == uint16_t(vec + 1u) && w1 != 0x000000u) {
             pc_ = vec + 2u;
             totalInstructions_++;
             execInstruction(w1, true);
@@ -1040,7 +1069,7 @@ inline void Dsp56002::execAlu(uint8_t b, int64_t& outVal, bool& hasDst, bool& ds
                     int64_t res = sext56(-dstAcc);
                     bool ovf = (dstAcc == (-1LL << 55));
                     outVal = res; hasDst = true;
-                    updateFlags(res, (sr_ & SR_C) != 0, ovf);
+                    updateFlags(res, dstAcc != 0, ovf);
                     return;
                 }
                 case 0x37: { // ROL D (D1 through C)
@@ -1778,7 +1807,7 @@ int Dsp56002::step() {
     if (!running_) return 1;
 
     // Service pending Host Command if enabled
-    if ((cvr_ & 0x80u) && (hcr_ & 0x04u)) {
+    if (!repActive_ && (cvr_ & 0x80u) && (hcr_ & 0x04u)) {
         serviceHostCommand();
     }
 
@@ -1787,15 +1816,15 @@ int Dsp56002::step() {
     totalInstructions_++;
 
     if (repActive_) {
-        uint16_t cnt = repCount_;
+        uint32_t iters = (repCount_ == 0u) ? 65536u : uint32_t(repCount_);
         repActive_ = false;
-        for (uint16_t i = 0; i < cnt; ++i) {
+        for (uint32_t i = 0; i < iters; ++i) {
             if (i > 0) totalInstructions_++;
             execInstruction(op, false);
         }
         // Check DO loop end after REP finishes
         if ((sr_ & SR_LF) && curPc == la_) {
-            if (lc_ > 1) {
+            if (lc_ != 1u) {
                 lc_--;
                 pc_ = ssh_[sp_];
             } else {
@@ -1805,14 +1834,17 @@ int Dsp56002::step() {
                 stackPop(la_, lc_);
             }
         }
-        return int(cnt > 0 ? cnt : 1);
+        if ((cvr_ & 0x80u) && (hcr_ & 0x04u)) {
+            serviceHostCommand();
+        }
+        return int(iters);
     }
 
     execInstruction(op, false);
 
     // Hardware DO loop check: if we just executed the instruction at LA (end of loop)
     if ((sr_ & SR_LF) && curPc == la_) {
-        if (lc_ > 1) {
+        if (lc_ != 1u) {
             lc_--;
             pc_ = ssh_[sp_];
         } else {
@@ -1821,6 +1853,10 @@ int Dsp56002::step() {
             sr_ = uint16_t((sr_ & ~SR_LF) | (d2 & SR_LF));
             stackPop(la_, lc_);
         }
+    }
+
+    if (!repActive_ && (cvr_ & 0x80u) && (hcr_ & 0x04u)) {
+        serviceHostCommand();
     }
 
     return 1;
@@ -1925,7 +1961,7 @@ bool Dsp56002::runUntilSsiTx(int maxSteps, int32_t& outSample24) {
         outSample24 = 0;
         return false;
     }
-    if ((cvr_ & 0x80u) && (hcr_ & 0x04u)) {
+    if (!repActive_ && (cvr_ & 0x80u) && (hcr_ & 0x04u)) {
         serviceHostCommand();
     }
     ssiTxWritten_ = false;
@@ -2641,7 +2677,7 @@ L_OP_MOVEP_SSI_TX: {
     ssiTxEmpty_ = false;
     ssiTxWritten_ = false;
     if (NL1_UNLIKELY(cur == laStop)) {
-        if (lc_ > 1) { lc_--; rPc = ssh_[sp_]; }
+        if (lc_ != 1u) { lc_--; rPc = ssh_[sp_]; }
         else {
             uint16_t d1, d2; stackPop(d1, d2);
             rSr = uint16_t((rSr & ~SR_LF) | (d2 & SR_LF));
@@ -2659,12 +2695,15 @@ L_OP_GENERIC: {
     steps += int(rPc - segStartPc);
     pc_ = uint16_t(rPc); a_ = rA; b_ = rB; sr_ = rSr;
     execInstructionSlow(p[cur]);
+    if (NL1_UNLIKELY(!repActive_ && (cvr_ & 0x80u) && (hcr_ & 0x04u))) {
+        serviceHostCommand();
+    }
     rPc = pc_; rA = a_; rB = b_; rSr = sr_;
     laStop = (rSr & SR_LF) ? uint32_t(la_) : 0x10000u;
     if (NL1_UNLIKELY(!handlersBound_)) bindHandlers();
     if (NL1_UNLIKELY(ssiTxWritten_)) {
         if (cur == laStop) {
-            if (lc_ > 1) { lc_--; rPc = ssh_[sp_]; }
+            if (lc_ != 1u) { lc_--; rPc = ssh_[sp_]; }
             else {
                 uint16_t d1, d2; stackPop(d1, d2);
                 rSr = uint16_t((rSr & ~SR_LF) | (d2 & SR_LF));
@@ -2693,23 +2732,26 @@ L_SLOW_FETCH: {
     const uint16_t cur = uint16_t(rPc);
     pc_ = uint16_t(cur + 1u); a_ = rA; b_ = rB; sr_ = rSr;
     uint32_t op = p[cur];
+    uint32_t iters = 1u;
     if (repActive_) {
-        uint16_t cnt = repCount_;
+        iters = (repCount_ == 0u) ? 65536u : uint32_t(repCount_);
         repActive_ = false;
-        for (uint16_t k = 0; k < cnt; ++k) {
-            if (k > 0) totalInstructions_++;
+        for (uint32_t k = 0; k < iters; ++k) {
             execInstructionSlow(op);
         }
     } else {
         execInstructionSlow(op);
     }
-    ++steps;
+    if (NL1_UNLIKELY(!repActive_ && (cvr_ & 0x80u) && (hcr_ & 0x04u))) {
+        serviceHostCommand();
+    }
+    steps += int(iters);
     rPc = pc_; rA = a_; rB = b_; rSr = sr_;
     laStop = (rSr & SR_LF) ? uint32_t(la_) : 0x10000u;
     if (NL1_UNLIKELY(!handlersBound_)) bindHandlers();
     if (NL1_UNLIKELY(ssiTxWritten_)) {
         if (uint32_t(cur) == laStop) {
-            if (lc_ > 1) { lc_--; rPc = ssh_[sp_]; }
+            if (lc_ != 1u) { lc_--; rPc = ssh_[sp_]; }
             else {
                 uint16_t d1, d2; stackPop(d1, d2);
                 rSr = uint16_t((rSr & ~SR_LF) | (d2 & SR_LF));
@@ -2725,7 +2767,7 @@ L_SLOW_FETCH: {
 }
 
 L_DO_END:
-    if (lc_ > 1) {
+    if (lc_ != 1u) {
         lc_--;
         rPc = ssh_[sp_];
     } else {
@@ -2752,34 +2794,38 @@ L_EXIT:
     return false;
 #undef NL1_NEXT
 #else
-    for (; steps < maxSteps; ++steps) {
+    for (; steps < maxSteps; ) {
         const uint16_t curPc = pc_++;
         uint32_t op = p[curPc];
+        uint32_t iters = 1u;
         if (repActive_) {
-            uint16_t cnt = repCount_;
+            iters = (repCount_ == 0u) ? 65536u : uint32_t(repCount_);
             repActive_ = false;
-            for (uint16_t k = 0; k < cnt; ++k) {
-                if (k > 0) totalInstructions_++;
+            for (uint32_t k = 0; k < iters; ++k) {
                 execInstruction(op, false);
             }
         } else {
             execInstruction(op, false);
         }
+        if (NL1_UNLIKELY(!repActive_ && (cvr_ & 0x80u) && (hcr_ & 0x04u))) {
+            serviceHostCommand();
+        }
+        steps += int(iters);
         if (ssiTxWritten_) {
             if (curPc == la_ && (sr_ & SR_LF)) {
-                if (lc_ > 1) { lc_--; pc_ = ssh_[sp_]; }
+                if (lc_ != 1u) { lc_--; pc_ = ssh_[sp_]; }
                 else {
                     uint16_t d1, d2; stackPop(d1, d2);
                     sr_ = uint16_t((sr_ & ~SR_LF) | (d2 & SR_LF));
                     stackPop(la_, lc_);
                 }
             }
-            totalInstructions_ += uint64_t(steps + 1);
+            totalInstructions_ += uint64_t(steps);
             outSample24 = consumeSsiTx();
             return true;
         }
         if (NL1_UNLIKELY(curPc == la_ && (sr_ & SR_LF))) {
-            if (lc_ > 1) {
+            if (lc_ != 1u) {
                 lc_--;
                 pc_ = ssh_[sp_];
             } else {

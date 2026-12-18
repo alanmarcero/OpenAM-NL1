@@ -46,7 +46,8 @@ NordLead1Board::NordLead1Board(const NordLead1Board& other)
       adcRaw_(other.adcRaw_), pitchStickNorm_(other.pitchStickNorm_), adcSelectedCh_(other.adcSelectedCh_), adcLatchedCh_(other.adcLatchedCh_),
       keybedStrobe_(other.keybedStrobe_), keys_(other.keys_),
       hostSampleRate_(other.hostSampleRate_), nativeDspRateHz_(other.nativeDspRateHz_),
-      cpuCycleAccum_(other.cpuCycleAccum_), pitCycleAccum_(other.pitCycleAccum_), resamplePhase_(other.resamplePhase_),
+      cpuCycleAccum_(other.cpuCycleAccum_), pitCycleAccum_(other.pitCycleAccum_),
+      pitIrqCycleAccum_(other.pitIrqCycleAccum_), resamplePhase_(other.resamplePhase_),
       cpuSubCounter_(other.cpuSubCounter_),
       dcX1L_(other.dcX1L_), dcY1L_(other.dcY1L_), dcX1R_(other.dcX1R_), dcY1R_(other.dcY1R_) {
     std::memcpy(simCsRegs_, other.simCsRegs_, sizeof(simCsRegs_));
@@ -135,6 +136,7 @@ void NordLead1Board::reset() {
 
     cpuCycleAccum_ = 0.0;
     pitCycleAccum_ = 0.0;
+    pitIrqCycleAccum_ = 0.0;
     resamplePhase_ = 0.0;
     cpuSubCounter_ = 0;
     std::memset(histL_, 0, sizeof(histL_));
@@ -581,26 +583,21 @@ void NordLead1Board::tickPit4096() {
             }
         }
     }
-
-    // Fire MC68331 Periodic Interrupt Timer (PIT) if enabled (PICR level > 0 and PITR > 0)
-    uint8_t pitLevel = uint8_t((simPicr_ >> 8) & 7u);
-    uint8_t pitVec = uint8_t(simPicr_ & 0xFFu);
-    if (pitLevel > 0 && (simPitr_ & 0xFFu) > 0) {
-        cpu_.requestInterrupt(pitLevel, pitVec);
-    }
 }
 
 void NordLead1Board::tickMidiUart(int cpuCycles) {
-    // 31,250 bps = 3125 bytes/sec -> ~5369 CPU cycles per MIDI byte @ 16.777216 MHz
     // Deliver bytes smoothly whenever SCI receiver is enabled (SCCR1 bit 2 = RE)
     if (!(sciSccr1_ & 0x0004u)) return;
+    const uint32_t scbr = sciSccr0_ & 0x1FFFu;
+    if (scbr == 0u) return;
 
     midiRxCyclesAccum_ += double(cpuCycles);
-    constexpr double kCyclesPerMidiByte = kCpuClockHz / 3125.0; // ~5368.7 cycles
+    // MC68331 QSM: baud = f_sys / (32 * SCBR), 10-bit UART frame = 320 * SCBR CPU cycles/byte
+    const double cyclesPerMidiByte = 320.0 * double(scbr);
 
-    if (!sciRxFull_ && !midiInQueue_.empty() && midiRxCyclesAccum_ >= kCyclesPerMidiByte) {
-        midiRxCyclesAccum_ -= kCyclesPerMidiByte;
-        if (midiRxCyclesAccum_ > kCyclesPerMidiByte) midiRxCyclesAccum_ = 0.0;
+    if (!sciRxFull_ && !midiInQueue_.empty() && midiRxCyclesAccum_ >= cyclesPerMidiByte) {
+        midiRxCyclesAccum_ -= cyclesPerMidiByte;
+        if (midiRxCyclesAccum_ > cyclesPerMidiByte) midiRxCyclesAccum_ = 0.0;
         sciRxByte_ = midiInQueue_.front();
         midiInQueue_.pop_front();
         sciRxFull_ = true;
@@ -619,16 +616,32 @@ void NordLead1Board::tickMidiUart(int cpuCycles) {
 
 void NordLead1Board::stepCpuCycles(double cyclesToRun) {
     cpuCycleAccum_ += cyclesToRun;
-    const double cyclesPerPit = kCpuClockHz / kPitRateHz; // 4096.0 cycles @ 16.777216 MHz
+    constexpr double cyclesPerKeybed = kCpuClockHz / kPitRateHz; // 4096.0 cycles @ 16.777216 MHz
 
     while (cpuCycleAccum_ >= 1.0) {
         int c = cpu_.step();
         cpuCycleAccum_ -= double(c);
         pitCycleAccum_ += double(c);
         tickMidiUart(c);
-        while (pitCycleAccum_ >= cyclesPerPit) {
-            pitCycleAccum_ -= cyclesPerPit;
+        while (pitCycleAccum_ >= cyclesPerKeybed) {
+            pitCycleAccum_ -= cyclesPerKeybed;
             tickPit4096();
+        }
+        const uint32_t pitm = simPitr_ & 0xFFu;
+        if (pitm == 0u) {
+            pitIrqCycleAccum_ = 0.0;
+            continue;
+        }
+        // MC68331 PIT: period = PITM * (PTP ? 512 : 1) * 2048 CPU cycles (EXTAL=32.768 kHz, /4 or /2048)
+        const double cyclesPerPit = double(pitm) * ((simPitr_ & 0x0100u) ? 512.0 : 1.0) * 2048.0;
+        pitIrqCycleAccum_ += double(c);
+        while (pitIrqCycleAccum_ >= cyclesPerPit) {
+            pitIrqCycleAccum_ -= cyclesPerPit;
+            const uint8_t pitLevel = uint8_t((simPicr_ >> 8) & 7u);
+            const uint8_t pitVec = uint8_t(simPicr_ & 0xFFu);
+            if (pitLevel > 0) {
+                cpu_.requestInterrupt(pitLevel, pitVec);
+            }
         }
     }
 }

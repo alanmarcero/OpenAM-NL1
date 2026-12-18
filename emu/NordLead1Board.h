@@ -214,6 +214,7 @@ private:
     double nativeDspRateHz_ = kDefaultDspRateHz;
     double cpuCycleAccum_ = 0.0;
     double pitCycleAccum_ = 0.0;
+    double pitIrqCycleAccum_ = 0.0;
     double resamplePhase_ = 0.0;
     uint32_t cpuSubCounter_ = 0;
     // 4-pole Butterworth anti-aliasing reconstruction filter (native DSP rate -> host rate)
