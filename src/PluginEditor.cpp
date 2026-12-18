@@ -94,7 +94,7 @@ OpenAmNl1Editor::OpenAmNl1Editor(OpenAmNl1Processor& proc)
     hoverInfoBar_.setTheme(th);
     suiteToolbar_->setMasterState(initExt.rt.masterVolumeDb, initExt.rt.limiterMode, initExt.rt.lockMasterSection);
     suiteToolbar_->setPostFxActive(initExt.rt.postFx.enabled);
-    suiteToolbar_->setPatchDisplay(proc_.getProgramName(proc_.getCurrentProgram()), proc_.isPatchDirty());
+    suiteToolbar_->setPatchDisplay(proc_.currentPatchName(), proc_.isPatchDirty());
 
     const int initW = nl1ui::NordLead1Panel::kLogicalW;
     const int initH = totalHeightForScale(1.0f);
@@ -172,7 +172,7 @@ void OpenAmNl1Editor::applyUiPreferences(const suite::ExtendedSettings& s) {
 void OpenAmNl1Editor::timerCallback() {
     if (suiteToolbar_ == nullptr) return;
     const auto snap = proc_.getUiSnapshot();
-    suiteToolbar_->setPatchDisplay(proc_.getProgramName(proc_.getCurrentProgram()), proc_.isPatchDirty());
+    suiteToolbar_->setPatchDisplay(proc_.currentPatchName(), proc_.isPatchDirty());
     suiteToolbar_->setUndoState(proc_.canUndo(), proc_.canRedo());
     suiteToolbar_->setAbState(proc_.abActiveSlot());
     suiteToolbar_->updateTelemetry(snap.peakL, snap.peakR, snap.limiterGrDb, snap.clipped,
@@ -268,8 +268,7 @@ void OpenAmNl1Editor::openPatchBrowserOverlay() {
         proc_.syncPatchBankManager();
         suite::PatchBrowserComponent::Callbacks cb;
         cb.onLoadPatch = [this](const suite::PatchRecord& rec) {
-            proc_.uiSelectProgram(rec.slotIndex);
-            if (patchBrowser_ != nullptr)
+            if (proc_.loadPatch(rec) && patchBrowser_ != nullptr)
                 patchBrowser_->setCurrentPatchUri(rec.uri, false);
         };
         cb.onAutoAudition = [this]() {

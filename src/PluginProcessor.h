@@ -143,6 +143,8 @@ public:
     const MidiCcMapping& midiCc() const noexcept { return midiCc_; }
     suite::PatchBankManager& patchBankManager() noexcept { return patchManager_; }
     void syncPatchBankManager();
+    bool loadPatch(const suite::PatchRecord& rec);
+    juce::String currentPatchName();
     juce::String currentPatchUri() const;
     bool isPatchDirty() noexcept;
     void revertCurrentPatch();
@@ -223,6 +225,8 @@ private:
     void drainUiCommandsOnAudio() noexcept;
     void syncHostMidiClock(int numSamples) noexcept;
     bool loadRomBytesInternal(const uint8_t* data, size_t len, const juce::String& label, const juce::File& sourceFile);
+    bool sendSysexBytes(const uint8_t* bytes, size_t len);
+    bool loadBundledPatch(int slot);
     void pushAllParametersToBoardLocked();
     void publishUiSnapshot() noexcept;
     int nextTapExpirySampleLocked(int maxSamples) const noexcept;
@@ -246,6 +250,7 @@ private:
     juce::String romSha256_;
     juce::String romCrc32Hex_;
     std::atomic<int> currentProgram_{ 0 };
+    std::atomic<int> activeBundledSlot_{ -1 };
 
     // Lock-free UI -> Audio command FIFO & Audio -> UI triple-buffered POD snapshot
     suite::SpscRing<HwCommand, 256> uiCmdQueue_;

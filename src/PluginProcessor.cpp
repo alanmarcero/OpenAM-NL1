@@ -1,10 +1,67 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "NL1Presets.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 
 namespace {
+
+constexpr const char* kBundledBankAId = "nl1_alan_m_bank_a";
+constexpr const char* kBundledBankAName = "Alan M Bank A";
+constexpr int kBundledBankACount = 40;
+constexpr size_t kNl1ProgFrameBytes = 139;
+constexpr size_t kNl1ProgPayloadOffset = 6;
+constexpr size_t kNl1ProgPayloadBytes = 132;
+
+const juce::StringArray& bundledBankANames() {
+    static const juce::StringArray names = []() {
+        auto lines = juce::StringArray::fromLines(
+            juce::String::fromUTF8(nl1presets::Alan_M_NL1_Bank_A_names_txt,
+                                   nl1presets::Alan_M_NL1_Bank_A_names_txtSize));
+        lines.trim();
+        lines.removeEmptyStrings();
+        return lines;
+    }();
+    return names;
+}
+
+juce::String bundledBankAName(int slot) {
+    const auto& names = bundledBankANames();
+    if (slot >= 0 && slot < names.size() && names[slot].isNotEmpty())
+        return names[slot];
+    return juce::String::formatted("Patch %02d", slot + 1);
+}
+
+suite::BankRecord buildBundledBankA() {
+    suite::BankRecord bank;
+    bank.id = kBundledBankAId;
+    bank.name = kBundledBankAName;
+    bank.kind = suite::BankKind::Factory;
+    bank.readOnly = true;
+    bank.originalIndex = 0;
+
+    const auto* raw = reinterpret_cast<const uint8_t*>(nl1presets::Alan_M_NL1_Bank_A_syx);
+    const int available = nl1presets::Alan_M_NL1_Bank_A_syxSize / int(kNl1ProgFrameBytes);
+    const int count = (raw != nullptr && available > 0) ? std::min(kBundledBankACount, available) : 0;
+    bank.patches.reserve(size_t(count));
+    for (int i = 0; i < count; ++i) {
+        const uint8_t* frame = raw + size_t(i) * kNl1ProgFrameBytes;
+        const juce::String name = bundledBankAName(i);
+        suite::PatchRecord pr;
+        pr.uri = juce::String(kBundledBankAId) + "::" + juce::String(i);
+        pr.bankId = bank.id;
+        pr.bankIndex = 0;
+        pr.slotIndex = i;
+        pr.name = name;
+        pr.nativeCategory = name.upToFirstOccurrenceOf(" ", false, false);
+        pr.stdCategory = suite::mapNativeCategoryToStandard(pr.nativeCategory, pr.name);
+        pr.contentHash = suite::fnv1a64(frame + kNl1ProgPayloadOffset, kNl1ProgPayloadBytes);
+        pr.readOnly = true;
+        bank.patches.push_back(std::move(pr));
+    }
+    return bank;
+}
 
 struct KnobParamSpec {
     int adcCh;
@@ -259,6 +316,7 @@ bool OpenAmNl1Processor::loadRomBytesInternal(const uint8_t* data, size_t len,
             return false;
         }
         uiCmdQueue_.clear();
+        activeBundledSlot_.store(-1, std::memory_order_relaxed);
         activeTapCount_ = 0;
         uiButtonMaskShadow_.store(0u, std::memory_order_release);
         board_->setButtonMask(0);
@@ -343,10 +401,8 @@ bool OpenAmNl1Processor::autoDiscoverAndLoadRom() {
     return false;
 }
 
-bool OpenAmNl1Processor::loadSysexFile(const juce::File& file) {
-    juce::MemoryBlock mb;
-    if (!file.loadFileAsData(mb) || mb.getSize() < 4) return false;
-    const auto* bytes = static_cast<const uint8_t*>(mb.getData());
+bool OpenAmNl1Processor::sendSysexBytes(const uint8_t* bytes, size_t len) {
+    if (bytes == nullptr || len < 4) return false;
     const bool turbo = getExtendedSettings().rt.turboMidi;
 
     boardSwapBusy_.store(true, std::memory_order_release);
@@ -355,8 +411,8 @@ bool OpenAmNl1Processor::loadSysexFile(const juce::File& file) {
         const juce::ScopedLock sl(boardLock_);
         if (board_ && board_->hasRom()) {
             size_t pos = 0;
-            while (pos < mb.getSize()) {
-                const size_t chunk = std::min<size_t>(64, mb.getSize() - pos);
+            while (pos < len) {
+                const size_t chunk = std::min<size_t>(64, len - pos);
                 board_->sendMidiMessage(bytes + pos, chunk);
                 board_->advanceMs(turbo ? (double(chunk) * 0.20 + 2.0) : (double(chunk) * 0.45 + 4.0));
                 pos += chunk;
@@ -369,6 +425,12 @@ bool OpenAmNl1Processor::loadSysexFile(const juce::File& file) {
     boardSwapBusy_.store(false, std::memory_order_release);
     if (ok) lastSession_.markDirty();
     return ok;
+}
+
+bool OpenAmNl1Processor::loadSysexFile(const juce::File& file) {
+    juce::MemoryBlock mb;
+    if (!file.loadFileAsData(mb)) return false;
+    return sendSysexBytes(static_cast<const uint8_t*>(mb.getData()), mb.getSize());
 }
 
 bool OpenAmNl1Processor::exportEepromDump(const juce::File& file) {
@@ -709,6 +771,7 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
                 continue;
             const int pc = std::clamp(msg.getProgramChangeNumber(), 0, 98);
             currentProgram_.store(pc, std::memory_order_relaxed);
+            activeBundledSlot_.store(-1, std::memory_order_relaxed);
             midiCc_.clearPerformance();
             board_->sendMidiProgramChange(0, uint8_t(pc));
             continue;
@@ -1030,6 +1093,7 @@ void OpenAmNl1Processor::uiSetExpansion12Voice(bool enable12v) {
             board_->setExpansion12Voice(enable12v);
             if (board_->hasRom()) {
                 uiCmdQueue_.clear();
+                activeBundledSlot_.store(-1, std::memory_order_relaxed);
                 activeTapCount_ = 0;
                 uiButtonMaskShadow_.store(0u, std::memory_order_release);
                 board_->setButtonMask(0);
@@ -1049,6 +1113,7 @@ void OpenAmNl1Processor::uiHardReset(bool authenticColdBoot) {
         const juce::ScopedLock sl(boardLock_);
         if (board_) {
             uiCmdQueue_.clear();
+            activeBundledSlot_.store(-1, std::memory_order_relaxed);
             activeTapCount_ = 0;
             uiButtonMaskShadow_.store(0u, std::memory_order_release);
             board_->setButtonMask(0);
@@ -1067,6 +1132,7 @@ void OpenAmNl1Processor::uiHardReset(bool authenticColdBoot) {
 void OpenAmNl1Processor::uiSelectProgram(int program0to98) {
     const int p = std::clamp(program0to98, 0, 98);
     currentProgram_.store(p, std::memory_order_relaxed);
+    activeBundledSlot_.store(-1, std::memory_order_relaxed);
     midiCc_.clearPerformance();
     uiCmdQueue_.push({ HwCmdKind::SelectProgram, p, 0, 0.0f });
     savedEditBlob_ = captureKnobStateBlob();
@@ -1226,6 +1292,7 @@ void OpenAmNl1Processor::setStateInformation(const void* data, int sizeInBytes) 
             const juce::ScopedLock sl(boardLock_);
             if (board_) {
                 uiCmdQueue_.clear();
+                activeBundledSlot_.store(-1, std::memory_order_relaxed);
                 activeTapCount_ = 0;
                 uiButtonMaskShadow_.store(0u, std::memory_order_release);
                 uiShadowDirty_.store(false, std::memory_order_release);
@@ -1273,17 +1340,19 @@ void OpenAmNl1Processor::setStateInformation(const void* data, int sizeInBytes) 
 
 void OpenAmNl1Processor::syncPatchBankManager() {
     std::vector<suite::BankRecord> banks;
+    banks.push_back(buildBundledBankA());
+
     suite::BankRecord userBank;
     userBank.id = "nl1_user_eeprom";
     userBank.name = "User EEPROM (01-40)";
     userBank.kind = suite::BankKind::HardwareRom;
     userBank.readOnly = false;
-    userBank.originalIndex = 0;
+    userBank.originalIndex = 1;
     for (int i = 0; i < 40; ++i) {
         suite::PatchRecord pr;
         pr.uri = "nl1_hw::" + juce::String(i);
         pr.bankId = userBank.id;
-        pr.bankIndex = 0;
+        pr.bankIndex = 1;
         pr.slotIndex = i;
         pr.name = getProgramName(i);
         pr.nativeCategory = "User";
@@ -1299,12 +1368,12 @@ void OpenAmNl1Processor::syncPatchBankManager() {
     romBank.name = "Factory ROM (41-99)";
     romBank.kind = suite::BankKind::HardwareRom;
     romBank.readOnly = true;
-    romBank.originalIndex = 1;
+    romBank.originalIndex = 2;
     for (int i = 40; i < 99; ++i) {
         suite::PatchRecord pr;
         pr.uri = "nl1_hw::" + juce::String(i);
         pr.bankId = romBank.id;
-        pr.bankIndex = 1;
+        pr.bankIndex = 2;
         pr.slotIndex = i;
         pr.name = getProgramName(i);
         pr.nativeCategory = "ROM";
@@ -1317,7 +1386,45 @@ void OpenAmNl1Processor::syncPatchBankManager() {
     patchManager_.setBanks(std::move(banks));
 }
 
+bool OpenAmNl1Processor::loadBundledPatch(int slot) {
+    if (slot < 0 || slot >= kBundledBankACount) return false;
+    const auto* raw = reinterpret_cast<const uint8_t*>(nl1presets::Alan_M_NL1_Bank_A_syx);
+    const size_t totalBytes = size_t(std::max(0, nl1presets::Alan_M_NL1_Bank_A_syxSize));
+    if (raw == nullptr || size_t(slot + 1) * kNl1ProgFrameBytes > totalBytes) return false;
+
+    // Rewrite Bank 1 RAM dump (type=0x01) to Slot A edit-buffer dump (type=0x00, spec=0x00)
+    // so clicking a bundled patch never overwrites a user EEPROM slot (NL1 SysEx has no checksum).
+    std::array<uint8_t, kNl1ProgFrameBytes> frame{};
+    std::memcpy(frame.data(), raw + size_t(slot) * kNl1ProgFrameBytes, kNl1ProgFrameBytes);
+    frame[4] = 0x00u;
+    frame[5] = 0x00u;
+    if (!sendSysexBytes(frame.data(), frame.size())) return false;
+
+    activeBundledSlot_.store(slot, std::memory_order_relaxed);
+    midiCc_.clearPerformance();
+    savedEditBlob_ = captureKnobStateBlob();
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    return true;
+}
+
+bool OpenAmNl1Processor::loadPatch(const suite::PatchRecord& rec) {
+    if (rec.bankId == kBundledBankAId)
+        return loadBundledPatch(rec.slotIndex);
+    uiSelectProgram(rec.slotIndex);
+    return true;
+}
+
+juce::String OpenAmNl1Processor::currentPatchName() {
+    const int bundled = activeBundledSlot_.load(std::memory_order_relaxed);
+    if (bundled >= 0 && bundled < kBundledBankACount)
+        return bundledBankAName(bundled);
+    return getProgramName(currentProgram_.load(std::memory_order_relaxed));
+}
+
 juce::String OpenAmNl1Processor::currentPatchUri() const {
+    const int bundled = activeBundledSlot_.load(std::memory_order_relaxed);
+    if (bundled >= 0)
+        return juce::String(kBundledBankAId) + "::" + juce::String(bundled);
     return "nl1_hw::" + juce::String(currentProgram_.load(std::memory_order_relaxed));
 }
 
@@ -1329,6 +1436,11 @@ bool OpenAmNl1Processor::isPatchDirty() noexcept {
 void OpenAmNl1Processor::revertCurrentPatch() {
     if (savedEditBlob_.getSize() > 0)
         applyKnobStateBlob(savedEditBlob_);
+    const int bundled = activeBundledSlot_.load(std::memory_order_relaxed);
+    if (bundled >= 0) {
+        loadBundledPatch(bundled);
+        return;
+    }
     uiSelectProgram(currentProgram_.load(std::memory_order_relaxed));
 }
 

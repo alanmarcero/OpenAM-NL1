@@ -52,6 +52,9 @@ if(NL1_BUILD_TESTS)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/roms/nord_lead_1_v270.bin")
         add_test(NAME test_nl1_hw COMMAND test_nl1_hw WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
+
+    add_executable(test_presets tests/test_presets.cpp)
+    add_test(NAME test_presets COMMAND test_presets WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
 
 option(NL1_BUILD_PLUGIN "Build JUCE 8 VST3 & Standalone synthesizer plugin" ON)
@@ -107,6 +110,13 @@ if(NL1_BUILD_PLUGIN)
             fonts/JetBrainsMono-Medium.ttf
             fonts/Michroma-Regular.ttf)
 
+    juce_add_binary_data(OpenAMNL1Presets
+        NAMESPACE nl1presets
+        HEADER_NAME NL1Presets.h
+        SOURCES
+            presets/Alan_M_NL1_Bank_A.syx
+            presets/Alan_M_NL1_Bank_A_names.txt)
+
     set(NL1_PLUGIN_SOURCES
         src/PluginProcessor.cpp
         src/PluginEditor.cpp
@@ -123,6 +133,7 @@ if(NL1_BUILD_PLUGIN)
         PRIVATE
             nl1_core
             OpenAMNL1Fonts
+            OpenAMNL1Presets
             juce::juce_audio_utils
             juce::juce_gui_extra
         PUBLIC
@@ -149,6 +160,7 @@ if(NL1_BUILD_PLUGIN)
         target_link_libraries(OpenAMNL1Shot PRIVATE
             nl1_core
             OpenAMNL1Fonts
+            OpenAMNL1Presets
             juce::juce_audio_utils
             juce::juce_gui_extra
             juce::juce_recommended_config_flags)
