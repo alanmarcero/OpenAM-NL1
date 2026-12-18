@@ -41,7 +41,7 @@ You can also click **LOAD ROM** on the utility strip or drag and drop a `.bin`, 
 
 ## Front panel and DAW integration
 
-- 1995 Nord Lead 1 face: signal-red powder coat, dark slate control field with red section rules, white silkscreen, matte-black knobs, rubber buttons, and a short bloom on the LED lenses and 7-segment display. The open red field carries the lowercase nord lead wordmark. Horizontal beechwood Pitch Stick, pale mod wheel, and a playable 49-key velocity keybed (mouse, DAW MIDI, or QWERTY `Z-M` / `Q-U`). Hover/drag value HUD and right-click reset menus stay on the knobs.
+- 1995 Nord Lead 1 face: one signal-red powder coat, white silkscreen rules and labels, matte-black knobs, rubber buttons, and a short bloom on the LED lenses and 7-segment display. The open red field to the right of the controls carries the lowercase nord lead wordmark. Horizontal beechwood Pitch Stick, pale mod wheel, and a playable 49-key velocity keybed (mouse, DAW MIDI, or QWERTY `Z-M` / `Q-U`). Hover/drag value HUD and right-click reset menus stay on the knobs.
 - Plugin-only controls (LOAD ROM, 12V/4V, LOAD .SYX, RESET, scope, meters, 75/100/125 zoom) sit on a thin strip under the case, off the red face.
 - All 26 front-panel pots are DAW-automatable via APVTS, and the full 2 KB `24C16` EEPROM saves and restores inside DAW projects. Drop `.bin`, `.rom`, `.zip`, or `.syx` files directly onto the plugin window.
 
