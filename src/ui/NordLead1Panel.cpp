@@ -244,7 +244,7 @@ void NordLead1Panel::buildTextures() {
     const int chassisH = kLogicalH - int(kTopBarH);
     const int cw = innerW * kTexScale;
     const int ch = chassisH * kTexScale;
-    chassisCache_ = juce::Image(juce::Image::ARGB, cw, ch, true);
+    chassisCache_ = juce::Image(juce::Image::ARGB, cw, ch, true, juce::SoftwareImageType());
     {
         juce::Graphics g(chassisCache_);
         juce::ColourGradient grad(
@@ -310,7 +310,7 @@ void NordLead1Panel::buildTextures() {
     auto makeEndCheek = [](bool isRight) -> juce::Image {
         const int ww = int(kCheekW) * kTexScale;
         const int wh = kLogicalH * kTexScale;
-        juce::Image img(juce::Image::ARGB, ww, wh, true);
+        juce::Image img(juce::Image::ARGB, ww, wh, true, juce::SoftwareImageType());
         {
             juce::Image::BitmapData bd(img, juce::Image::BitmapData::readWrite);
             for (int y = 0; y < wh; ++y) {
@@ -1707,8 +1707,10 @@ void NordLead1Panel::drawFloatingHud(juce::Graphics& g) const {
 }
 
 void NordLead1Panel::paint(juce::Graphics& windowG) {
+    // Software images: the bloom edits pixels while g is still open, and Direct2D images
+    // defer drawing until the context closes, so a native frame shows only the bloom.
     if (frameImage_.getWidth() != kLogicalW || frameImage_.getHeight() != kLogicalH)
-        frameImage_ = juce::Image(juce::Image::ARGB, kLogicalW, kLogicalH, true);
+        frameImage_ = juce::Image(juce::Image::ARGB, kLogicalW, kLogicalH, true, juce::SoftwareImageType());
     juce::Graphics g(frameImage_);
     g.fillAll(juce::Colour(0xFF100E10));
 
@@ -1947,8 +1949,8 @@ void NordLead1Panel::addEmissiveBloom(juce::Image& frame) {
     const int bw = kLogicalW / 2;
     const int bh = kLogicalH / 2;
     if (bloomSrc_.getWidth() != bw || bloomSrc_.getHeight() != bh) {
-        bloomSrc_ = juce::Image(juce::Image::ARGB, bw, bh, true);
-        bloomTmp_ = juce::Image(juce::Image::ARGB, bw, bh, true);
+        bloomSrc_ = juce::Image(juce::Image::ARGB, bw, bh, true, juce::SoftwareImageType());
+        bloomTmp_ = juce::Image(juce::Image::ARGB, bw, bh, true, juce::SoftwareImageType());
     }
 
     struct BloomPass { int radius; float gain; float spread; };
