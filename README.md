@@ -47,7 +47,7 @@ You can also click **LOAD ROM** on the utility strip or drag and drop a `.bin`, 
 
 ## Bundled presets
 
-OpenAM-NL1 embeds **Alan M Bank A** (`presets/Alan_M_NL1_Bank_A.syx`), a read-only bank of 40 original patches authored by Alan Marcero and curated from his Nord Lead 2X bank (non-Ring-Mod, non-distortion programs), paired with display names from `presets/Alan_M_NL1_Bank_A_names.txt`. Clicking a patch in the Patch & Bank Browser sends that single 139-byte frame (`dev=0x0F`, Global MIDI Ch 16) into Slot A's edit buffer without overwriting User RAM `01–40` (requires a loaded user EPROM). See [presets/README.md](presets/README.md) for the SHA-256, patch list, and full-bank import notes.
+OpenAM-NL1 embeds **Alan M Bank A** (`presets/Alan_M_NL1_Bank_A.syx`), a read-only bank of 40 original patches authored by Alan Marcero and curated from his Nord Lead 2X bank (non-Ring-Mod, non-distortion programs), paired with display names from `presets/Alan_M_NL1_Bank_A_names.txt`. When a user EPROM is loaded with no saved session to restore, startup defaults to `P01` (**BA Bass 2**); selecting a patch sends only that single 139-byte frame (`dev=0x0F`, Global MIDI Ch 16) into Slot A's edit buffer without overwriting User RAM `01–40`. See [presets/README.md](presets/README.md) for the SHA-256, patch list, and full-bank import notes.
 
 ## Hardware verification
 
