@@ -4,10 +4,13 @@
 // verified without redistributing copyrighted firmware.
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <vector>
 
 namespace {
 
@@ -611,6 +614,61 @@ int runUiInteractionChecks() {
         pCold.midiCc().setLocked("filt_freq", false);
 
         tmpDir.deleteRecursively();
+    }
+
+    // 9. Stuck notes on the real v2.70 firmware. ctest sets NL1_TEST_ROM when roms/ holds the EPROM.
+    if (const char* romPath = std::getenv("NL1_TEST_ROM")) {
+        OpenAmNl1Processor sp;
+        sp.setPlayConfigDetails(0, 2, 48000.0, 4096);
+        sp.prepareToPlay(48000.0, 4096);
+        check(sp.loadRomFile(juce::File(romPath)), "Real NL1 ROM loads for the stuck-note checks");
+        struct TimedMidi { int at; juce::MidiMessage msg; };
+        // Plays the events like a host and returns the peak of the last 100 ms, 500 ms after the last event
+        auto tailPeak = [&](int blockSize, const std::vector<TimedMidi>& events, int bypassFrom = -1, int bypassTo = -1) {
+            const int total = events.back().at + 24000;
+            juce::AudioBuffer<float> b(2, blockSize);
+            float peak = 0.0f;
+            for (int start = 0; start < total; start += blockSize) {
+                juce::MidiBuffer midi;
+                for (const auto& e : events)
+                    if (e.at >= start && e.at < start + blockSize) midi.addEvent(e.msg, e.at - start);
+                b.clear();
+                if (start >= bypassFrom && start < bypassTo) sp.processBlockBypassed(b, midi);
+                else sp.processBlock(b, midi);
+                if (start + blockSize > total - 4800)
+                    peak = std::max({ peak, b.getMagnitude(0, 0, blockSize), b.getMagnitude(1, 0, blockSize) });
+            }
+            return peak;
+        };
+        const auto on = [](int note) { return juce::MidiMessage::noteOn(1, note, uint8_t(100)); };
+        const auto off = [](int note) { return juce::MidiMessage::noteOff(1, note); };
+        float worst = 0.0f;
+        for (int bs : { 1, 7, 64, 512, 4096 }) {
+            const int offAt = bs * ((4800 + bs - 1) / bs) - 1; // last sample of a block
+            const auto offMsg = (bs % 2 != 0) ? juce::MidiMessage::noteOn(1, 48, uint8_t(0)) : off(48);
+            const float pk = tailPeak(bs, { { 0, on(48) }, { offAt, offMsg } });
+            std::printf("  stuck notes: block %4d, on at 0, off at %d: tail peak %.2e\n", bs, offAt, pk);
+            worst = std::max(worst, pk);
+        }
+        check(worst < 1e-4f, "Host note on/off at block edges ends silent for block sizes 1 to 4096");
+        const std::vector<std::vector<TimedMidi>> cases = {
+            { { 0, on(48) }, { 2400, on(48) }, { 4800, off(48) }, { 7200, off(48) } },
+            { { 0, on(48) }, { 4800, off(48) }, { 4800, on(48) }, { 9600, off(48) } },
+            { { 0, on(48) }, { 4800, on(48) }, { 4800, off(48) } },
+            { { 0, on(48) }, { 4810, off(48) }, { 4900, on(48) }, { 9600, off(48) } },
+        };
+        worst = 0.0f;
+        for (const auto& c : cases)
+            worst = std::max(worst, tailPeak(512, c));
+        std::vector<TimedMidi> chord;
+        for (int i = 0; i < 10; ++i) chord.push_back({ 4800 + i, on(40 + 3 * i) });
+        for (int i = 0; i < 10; ++i) chord.push_back({ 4810 + i, off(40 + 3 * i) });
+        worst = std::max(worst, tailPeak(512, chord));
+        std::printf("  stuck notes: same key twice, same-sample on/off, 10-note chord in one block: worst tail peak %.2e\n", worst);
+        check(worst < 1e-4f, "Repeated keys, same-sample note pairs and a one-block chord end silent");
+        const float bypassPk = tailPeak(512, { { 0, on(48) }, { 4800, off(48) } }, 4608, 4608 + 4 * 512);
+        std::printf("  stuck notes: note-off sent while bypassed: tail peak %.2e\n", bypassPk);
+        check(bypassPk < 1e-4f, "A note-off sent while the host bypasses the plugin still ends the note");
     }
 
     std::printf("OpenAMNL1Shot --verify-ui: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
