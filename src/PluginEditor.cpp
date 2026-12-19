@@ -197,10 +197,15 @@ void OpenAmNl1Editor::resized() {
         suiteToolbar_->setZoomPercent(int(std::lround(s * 100.0f)));
 
     const auto overlay = juce::Rectangle<int>(0, topH, getWidth(), panelAreaH).reduced(14, 10);
-    if (patchBrowser_ != nullptr)
-        patchBrowser_->setBounds(overlay);
-    if (settingsDialog_ != nullptr)
-        settingsDialog_->setBounds(overlay);
+    // Keep the fixed-height browser and settings rows accessible at reduced zoom.
+    const float overlayScale = std::min(1.0f, float(std::max(1, overlay.getHeight())) / 470.0f);
+    juce::Component* dialogs[] = { patchBrowser_.get(), settingsDialog_.get() };
+    for (auto* dialog : dialogs) {
+        if (dialog == nullptr) continue;
+        dialog->setBounds(0, 0, juce::roundToInt(float(overlay.getWidth()) / overlayScale),
+                          juce::roundToInt(float(overlay.getHeight()) / overlayScale));
+        dialog->setTransform(juce::AffineTransform::scale(overlayScale).translated(float(overlay.getX()), float(overlay.getY())));
+    }
 }
 
 bool OpenAmNl1Editor::keyPressed(const juce::KeyPress& key) {

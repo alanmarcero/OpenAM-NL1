@@ -288,6 +288,16 @@ int runUiInteractionChecks() {
         }
     };
 
+    const auto destination = panel.hwButtonBounds(OpenAmNl1Processor::BTN_MOD_WHEEL_DEST);
+    clickBtn(destination);
+    check(proc.getUiSnapshot().buttonMask == (1u << OpenAmNl1Processor::BTN_MOD_WHEEL_DEST),
+          "Wheel legend selects the destination independently of Shift");
+    pumpAudioBlocks(8);
+    clickBtn(panel.hwButtonBounds(nl1ui::NordLead1Panel::kClearMorph));
+    check(proc.getUiSnapshot().buttonMask == (shiftBit | morphBit), "Clear sends Shift + Morph");
+    pumpAudioBlocks(8);
+    check(proc.getUiSnapshot().buttonMask == 0, "Clear releases both modifiers");
+
     // 7a. SHIFT latches on click and unlatches on second click
     clickBtn(shiftBtn);
     check((proc.getUiSnapshot().buttonMask & shiftBit) != 0, "SHIFT stays held after mouseUp");
