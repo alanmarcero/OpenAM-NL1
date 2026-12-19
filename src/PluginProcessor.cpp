@@ -527,7 +527,7 @@ void OpenAmNl1Processor::releaseTrackedNotes(int channelOrNegAll) noexcept {
         uint64_t lo = activeNotesChLo_[size_t(ch)];
         uint64_t hi = activeNotesChHi_[size_t(ch)];
         if (board_ && board_->hasRom()) {
-            if (lo || hi) board_->sendMidiCC(uint8_t(ch), 64, 0);
+            board_->sendMidiCC(uint8_t(ch), 64, 0);
             for (int n = 0; lo != 0 && n < 64; ++n, lo >>= 1) {
                 if (lo & 1ULL) board_->sendMidiNoteOff(uint8_t(ch), uint8_t(n), 0);
             }

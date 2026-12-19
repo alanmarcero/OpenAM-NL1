@@ -702,6 +702,14 @@ int runUiInteractionChecks() {
         }
         std::printf("  stuck notes: note-off sent during a SysEx load (hit=%d): tail peak %.2e\n", int(hitLoad), loadPk);
         check(hitLoad && loadPk < 1e-4f, "A note-off sent during a SysEx load still ends the note");
+
+        // Notes held only by the sustain pedal must end when bypass or CC 120 releases everything
+        const auto cc = [](int number, int value) { return juce::MidiMessage::controllerEvent(1, number, value); };
+        const float pedalBypassPk = tailPeak(512, { { 0, cc(64, 127) }, { 100, on(48) }, { 2400, off(48) }, { 4800, cc(64, 0) } }, 4608, 4608 + 4 * 512);
+        const float pedalCc120Pk = tailPeak(512, { { 0, cc(64, 127) }, { 100, on(48) }, { 2400, off(48) }, { 4800, cc(120, 0) } });
+        std::printf("  stuck notes: sustained note, pedal-up sent while bypassed: %.2e, CC 120 with the pedal down: %.2e\n",
+                    pedalBypassPk, pedalCc120Pk);
+        check(pedalBypassPk < 1e-4f && pedalCc120Pk < 1e-4f, "Bypass and CC 120 end notes held by the sustain pedal");
     }
 
     std::printf("OpenAMNL1Shot --verify-ui: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
