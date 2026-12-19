@@ -710,6 +710,37 @@ int runUiInteractionChecks() {
         std::printf("  stuck notes: sustained note, pedal-up sent while bypassed: %.2e, CC 120 with the pedal down: %.2e\n",
                     pedalBypassPk, pedalCc120Pk);
         check(pedalBypassPk < 1e-4f && pedalCc120Pk < 1e-4f, "Bypass and CC 120 end notes held by the sustain pedal");
+
+        // A note-off must still end its note after the channel filter or scale lock changes
+        const auto unlocked = sp.getExtendedSettings();
+        auto filtered = unlocked;
+        filtered.rt.midiChannelFilter = 2;
+        auto locked = unlocked;
+        locked.rt.scaleLockType = 1;
+        auto relocked = locked;
+        relocked.rt.scaleLockRoot = 1;
+        const std::pair<suite::ExtendedSettings, suite::ExtendedSettings> changes[] = { { unlocked, filtered }, { locked, relocked } };
+        worst = 0.0f;
+        for (const auto& [before, after] : changes) {
+            sp.applyExtendedSettings(before, false);
+            midi.addEvent(on(49), 0);
+            for (int i = 0; i < 10; ++i) {
+                b.clear();
+                sp.processBlock(b, midi);
+                midi.clear();
+            }
+            sp.applyExtendedSettings(after, false);
+            midi.addEvent(off(49), 0);
+            for (int i = 0; i < 60; ++i) {
+                b.clear();
+                sp.processBlock(b, midi);
+                midi.clear();
+                if (i >= 50) worst = std::max({ worst, b.getMagnitude(0, 0, 512), b.getMagnitude(1, 0, 512) });
+            }
+        }
+        sp.applyExtendedSettings(unlocked, false);
+        std::printf("  stuck notes: channel filter or scale lock changed while a note is held: tail peak %.2e\n", worst);
+        check(worst < 1e-4f, "A note-off still ends its note after the channel filter or scale lock changes");
     }
 
     std::printf("OpenAMNL1Shot --verify-ui: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);

@@ -738,7 +738,13 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
         heldMidi_.clear();
     }
 
+    const auto prevRt = rtSettingsAudio_;
     rtSettingsAudio_ = rtSettingsBuf_.read();
+    // A note-off after a channel filter or scale lock change would miss its note
+    if (rtSettingsAudio_.midiChannelFilter != prevRt.midiChannelFilter
+        || rtSettingsAudio_.scaleLockRoot != prevRt.scaleLockRoot
+        || rtSettingsAudio_.scaleLockType != prevRt.scaleLockType)
+        releaseTrackedNotes(-1);
     drainUiCommandsOnAudio();
 
     auto* outL = buffer.getWritePointer(0);
