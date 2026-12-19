@@ -12,7 +12,8 @@ namespace nl1ui {
 class NordLead1Panel : public juce::Component, private juce::Timer {
 public:
     static constexpr int kLogicalW = 1520;
-    static constexpr int kLogicalH = 756;
+    static constexpr int kLogicalH = 512;
+    static constexpr int kClearMorph = -2; // UI shortcut for Shift + Morph
 
     explicit NordLead1Panel(OpenAmNl1Processor& proc);
     ~NordLead1Panel() override;
@@ -50,17 +51,7 @@ private:
         WaveTri,
         WaveSaw,
         WavePulse,
-        WaveSH,
-        WaveNoise,
-        FilterLP,
-        FilterBP,
-        FilterHP
-    };
-
-    enum class ButtonAccent {
-        Standard,
-        ShiftWhiteFrame,
-        StoreCrimson
+        WaveSH
     };
 
     struct KnobItem {
@@ -70,15 +61,12 @@ private:
         juce::Rectangle<float> bounds;
         float defaultVal = 0.5f;
         bool bipolar = false;
-        juce::String leftHint;
-        juce::String rightHint;
     };
 
     struct ButtonItem {
         int hwBit = -1;
         juce::String label;
         juce::Rectangle<float> bounds;
-        ButtonAccent accent = ButtonAccent::Standard;
     };
 
     struct LedItem {
@@ -86,7 +74,6 @@ private:
         juce::String label;
         juce::Point<float> pos;
         GlyphKind glyph = GlyphKind::None;
-        bool labelAbove = false;
     };
 
     struct UtilBtn {
@@ -101,15 +88,13 @@ private:
     void buildLayout();
 
     void drawUtilityStrip(juce::Graphics& g) const;
-    void drawSectionFrame(juce::Graphics& g, juce::Rectangle<float> r, const juce::String& title, bool drawAdsrIcon = false) const;
-    void drawBrandCorner(juce::Graphics& g) const;
-    void draw7SegDisplay(juce::Graphics& g, juce::Rectangle<float> bezel) const;
+    void drawSilkscreen(juce::Graphics& g) const;
+    void drawDisplay(juce::Graphics& g, bool emissive) const;
     void draw7SegDigit(juce::Graphics& g, juce::Rectangle<float> r, uint8_t mask, bool emissive = false) const;
-    void drawHardwareLed(juce::Graphics& g, juce::Point<float> center, bool lit, float radius = 4.0f) const;
-    void drawGlyph(juce::Graphics& g, GlyphKind kind, juce::Rectangle<float> r, bool lit) const;
+    void drawHardwareLed(juce::Graphics& g, juce::Point<float> center, bool lit, bool green = false) const;
+    void drawGlyph(juce::Graphics& g, GlyphKind kind, juce::Rectangle<float> r) const;
     void drawNordKnob(juce::Graphics& g, const KnobItem& k, float value, bool hovered, bool active) const;
     void drawTactileButton(juce::Graphics& g, const ButtonItem& b, bool down, bool hovered, bool latched) const;
-    void drawControllerBay(juce::Graphics& g) const;
     void drawPitchStick(juce::Graphics& g) const;
     void drawModWheel(juce::Graphics& g) const;
     void drawKeybed(juce::Graphics& g) const;
@@ -138,11 +123,11 @@ private:
     juce::Typeface::Ptr tfMono_;
     juce::Typeface::Ptr tfMichroma_;
 
-    // Pre-rendered 2x textures for crisp Retina & 125% scaling
     juce::Image chassisCache_;
-    juce::Image cheekLeftCache_;
-    juce::Image cheekRightCache_;
-    juce::Image frameImage_;
+    juce::Image lampCache_;
+    juce::Image stoneGrain_;
+    uint64_t lastLeds_ = 0;
+    std::array<uint8_t, 2> lastDigits_{};
     juce::Image bloomSrc_;
     juce::Image bloomTmp_;
 
@@ -155,9 +140,6 @@ private:
     juce::Rectangle<float> scopeRect_;
     juce::Rectangle<float> meterRect_;
     juce::Rectangle<float> displayRect_;
-    juce::Rectangle<float> controllerBayRect_;
-    juce::Rectangle<float> pitchStickRect_;
-    juce::Rectangle<float> modWheelRect_;
     juce::Rectangle<float> keybedRect_;
 
     int hoverKnob_ = -1;
