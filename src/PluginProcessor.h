@@ -94,6 +94,7 @@ public:
     void reset() override;
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    void processBlockBypassed(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -290,6 +291,7 @@ private:
     uint64_t activeNotesHi_ = 0;
     std::array<uint64_t, 16> activeNotesChLo_{};
     std::array<uint64_t, 16> activeNotesChHi_{};
+    bool bypassReleased_ = false;
     float pitchStickUi_ = 0.0f;
     float modWheelUi_ = 0.0f;
     double currentSampleRate_ = 48000.0;

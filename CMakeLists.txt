@@ -165,5 +165,8 @@ if(NL1_BUILD_PLUGIN)
             juce::juce_gui_extra
             juce::juce_recommended_config_flags)
         add_test(NAME nl1_ui_suite_checks COMMAND OpenAMNL1Shot --verify-ui)
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/roms/nord_lead_1_v270.bin")
+            set_tests_properties(nl1_ui_suite_checks PROPERTIES ENVIRONMENT "NL1_TEST_ROM=${CMAKE_CURRENT_SOURCE_DIR}/roms/nord_lead_1_v270.bin")
+        endif()
     endif()
 endif()

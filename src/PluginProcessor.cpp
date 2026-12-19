@@ -717,6 +717,7 @@ void OpenAmNl1Processor::syncHostMidiClock(int numSamples) noexcept {
 
 void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) {
     juce::ScopedNoDenormals noDenormals;
+    bypassReleased_ = false;
     const int numSamples = buffer.getNumSamples();
     if (numSamples <= 0) return;
 
@@ -896,6 +897,15 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
     cpuLoadPct_.store(cpuLoadPct_.load(std::memory_order_relaxed) * 0.85f + cpuNow * 0.15f, std::memory_order_relaxed);
 
     publishUiSnapshot();
+}
+
+void OpenAmNl1Processor::processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) {
+    // The host drops MIDI while bypassed, so a note-off sent then would be lost.
+    if (!bypassReleased_ && !boardSwapBusy_.load(std::memory_order_acquire) && board_) {
+        releaseTrackedNotes(-1);
+        bypassReleased_ = true;
+    }
+    buffer.clear();
 }
 
 void OpenAmNl1Processor::publishUiSnapshot() noexcept {
