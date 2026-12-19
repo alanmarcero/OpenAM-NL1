@@ -275,6 +275,7 @@ private:
 
     // Zero-allocation streaming MIDI Out / SysEx framer
     suite::MidiOutFramer<8192> midiOutFramer_;
+    juce::MidiBuffer heldMidi_; // host MIDI that arrived while a load held the board
 
     // DAW Tempo / Transport -> MC68331 MIDI Clock bridge (0xF8 / 0xFA / 0xFC)
     bool hostWasPlaying_ = false;

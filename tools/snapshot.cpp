@@ -4,12 +4,15 @@
 // verified without redistributing copyrighted firmware.
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
+#include "NL1Presets.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -669,6 +672,36 @@ int runUiInteractionChecks() {
         const float bypassPk = tailPeak(512, { { 0, on(48) }, { 4800, off(48) } }, 4608, 4608 + 4 * 512);
         std::printf("  stuck notes: note-off sent while bypassed: tail peak %.2e\n", bypassPk);
         check(bypassPk < 1e-4f, "A note-off sent while the host bypasses the plugin still ends the note");
+
+        // A SysEx load holds the board. A note-off sent meanwhile must still end the note.
+        const auto bankFile = juce::File::createTempFile(".syx");
+        bankFile.replaceWithData(nl1presets::Alan_M_NL1_Bank_A_syx, size_t(nl1presets::Alan_M_NL1_Bank_A_syxSize));
+        juce::AudioBuffer<float> b(2, 512);
+        juce::MidiBuffer midi;
+        midi.addEvent(on(48), 0);
+        for (int i = 0; i < 20; ++i) {
+            b.clear();
+            sp.processBlock(b, midi);
+            midi.clear();
+        }
+        std::thread sysexLoad([&] { sp.loadSysexFile(bankFile); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        midi.addEvent(off(48), 0);
+        b.clear();
+        sp.processBlock(b, midi);
+        const bool hitLoad = b.getMagnitude(0, 0, 512) == 0.0f;
+        sysexLoad.join();
+        bankFile.deleteFile();
+        midi.clear();
+        // The firmware is still storing the bank for about 0.75 s, so it handles the note-off late
+        float loadPk = 0.0f;
+        for (int i = 0; i < 160; ++i) {
+            b.clear();
+            sp.processBlock(b, midi);
+            if (i >= 150) loadPk = std::max({ loadPk, b.getMagnitude(0, 0, 512), b.getMagnitude(1, 0, 512) });
+        }
+        std::printf("  stuck notes: note-off sent during a SysEx load (hit=%d): tail peak %.2e\n", int(hitLoad), loadPk);
+        check(hitLoad && loadPk < 1e-4f, "A note-off sent during a SysEx load still ends the note");
     }
 
     std::printf("OpenAMNL1Shot --verify-ui: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
