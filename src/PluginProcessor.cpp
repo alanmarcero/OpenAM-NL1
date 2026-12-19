@@ -726,8 +726,16 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
     // Only skip if an offline ROM swap / full state reload is actively replacing board memory.
     // Normal UI interaction (knobs, buttons, taps, pitch/mod, keybed, snapshots) NEVER blocks audio!
     if (boardSwapBusy_.load(std::memory_order_acquire) || !board_) {
+        // Keep the MIDI for the next block, so a note-off sent during a SysEx or ROM load still arrives.
+        for (const auto metadata : midiMessages)
+            heldMidi_.addEvent(metadata.data, metadata.numBytes, 0);
         buffer.clear();
         return;
+    }
+    if (!heldMidi_.isEmpty()) {
+        heldMidi_.addEvents(midiMessages, 0, -1, 0);
+        midiMessages.swapWith(heldMidi_);
+        heldMidi_.clear();
     }
 
     rtSettingsAudio_ = rtSettingsBuf_.read();
