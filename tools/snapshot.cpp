@@ -197,7 +197,7 @@ int runUiInteractionChecks() {
     // 1b. Bundled "Alan M Bank A" (read-only, 40 patches, preserved across rescan, safe without ROM)
     proc.syncPatchBankManager();
     const auto& banks = proc.patchBankManager().banks();
-    check(banks.size() == 3 && banks[0].name == "Alan M Bank A" && banks[0].readOnly
+    check(banks.size() >= 3 && banks[0].name == "Alan M Bank A" && banks[0].readOnly
               && banks[0].kind == suite::BankKind::Factory && banks[0].patches.size() == 40,
           "Alan M Bank A is exposed read-only at top of bank list with 40 patches");
     if (!banks.empty() && banks[0].patches.size() == 40) {

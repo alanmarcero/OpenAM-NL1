@@ -479,7 +479,24 @@ bool OpenAmNl1Processor::sendSysexBytes(const uint8_t* bytes, size_t len, bool m
 bool OpenAmNl1Processor::loadSysexFile(const juce::File& file) {
     juce::MemoryBlock mb;
     if (!file.loadFileAsData(mb)) return false;
-    if (!sendSysexBytes(static_cast<const uint8_t*>(mb.getData()), mb.getSize())) return false;
+    if (file.hasFileExtension(".mid")) {
+        juce::MidiFile mf;
+        juce::MemoryInputStream mis(mb, false);
+        if (!mf.readFrom(mis)) return false;
+        std::vector<uint8_t> syx;
+        for (int t = 0; t < mf.getNumTracks(); ++t) {
+            if (const auto* trk = mf.getTrack(t)) {
+                for (int i = 0; i < trk->getNumEvents(); ++i) {
+                    const auto& msg = trk->getEventPointer(i)->message;
+                    if (msg.isSysEx())
+                        syx.insert(syx.end(), msg.getRawData(), msg.getRawData() + msg.getRawDataSize());
+                }
+            }
+        }
+        if (syx.empty() || !sendSysexBytes(syx.data(), syx.size())) return false;
+    } else if (!sendSysexBytes(static_cast<const uint8_t*>(mb.getData()), mb.getSize())) {
+        return false;
+    }
     activeBundledSlot_.store(-1, std::memory_order_relaxed);
     return true;
 }
@@ -1500,6 +1517,53 @@ void OpenAmNl1Processor::syncPatchBankManager() {
         romBank.patches.push_back(std::move(pr));
     }
     banks.push_back(std::move(romBank));
+
+    const auto zipCache = patchManager_.zipCacheDirectory();
+    const auto userBanksRoot = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+                                   .getChildFile("OpenAM-NL1")
+                                   .getChildFile("UserBanks");
+    int nextIdx = 3;
+    auto scanFolder = [&](const juce::String& bankId, const juce::String& bankName,
+                          const juce::File& folder, bool recursive) {
+        suite::BankRecord b;
+        b.id = bankId;
+        b.name = bankName;
+        b.kind = suite::BankKind::User;
+        b.readOnly = true;
+        b.originalIndex = nextIdx;
+        b.folderPath = folder;
+        const auto files = suite::PatchBankManager::collectPatchFiles(folder, ".syx;.mid", zipCache, recursive);
+        int slot = 0;
+        for (const auto& f : files) {
+            suite::PatchRecord pr;
+            pr.uri = bankId + "::" + juce::String(slot) + "::" + f.getFileNameWithoutExtension();
+            pr.bankId = bankId;
+            pr.bankIndex = nextIdx;
+            pr.slotIndex = slot++;
+            pr.name = f.getFileNameWithoutExtension();
+            pr.stdCategory = suite::mapNativeCategoryToStandard({}, pr.name);
+            pr.readOnly = true;
+            pr.sourceFile = f;
+            juce::MemoryBlock bytes;
+            if (f.loadFileAsData(bytes) && bytes.getSize() > 0)
+                pr.contentHash = suite::fnv1a64(bytes.getData(), bytes.getSize());
+            b.patches.push_back(std::move(pr));
+        }
+        ++nextIdx;
+        banks.push_back(std::move(b));
+    };
+
+    scanFolder("user_banks", "User Banks", userBanksRoot, false);
+    if (userBanksRoot.isDirectory()) {
+        for (const auto& sub : userBanksRoot.findChildFiles(juce::File::findDirectories, false))
+            scanFolder("user_" + sub.getFileName(), sub.getFileName(), sub, true);
+    }
+    for (const auto& src : patchManager_.externalSources()) {
+        if (!src.enabled) continue;
+        const juce::File target(src.path);
+        if (!target.exists()) continue;
+        scanFolder("ext_" + src.id, target.getFileNameWithoutExtension(), target, true);
+    }
     patchManager_.setBanks(std::move(banks));
 }
 
@@ -1533,6 +1597,12 @@ bool OpenAmNl1Processor::loadBundledPatch(int slot, bool markDirty) {
 bool OpenAmNl1Processor::loadPatch(const suite::PatchRecord& rec) {
     if (rec.bankId == kBundledBankAId)
         return loadBundledPatch(rec.slotIndex);
+    if (rec.sourceFile.existsAsFile()) {
+        const bool ok = loadSysexFile(rec.sourceFile);
+        if (ok)
+            patchManager_.recordRecent(rec.uri);
+        return ok;
+    }
     uiSelectProgram(rec.slotIndex);
     return true;
 }
