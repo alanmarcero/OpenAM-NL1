@@ -1513,6 +1513,11 @@ bool OpenAmNl1Processor::loadBundledPatch(int slot, bool markDirty) {
     // so clicking a bundled patch never overwrites a user EEPROM slot (NL1 SysEx has no checksum).
     std::array<uint8_t, kNl1ProgFrameBytes> frame{};
     std::memcpy(frame.data(), raw + size_t(slot) * kNl1ProgFrameBytes, kNl1ProgFrameBytes);
+    {
+        const juce::ScopedLock sl(boardLock_);
+        if (board_)
+            frame[2] = uint8_t(board_->eeprom().data()[2006] & 0x0Fu);
+    }
     frame[4] = 0x00u;
     frame[5] = 0x00u;
     if (!sendSysexBytes(frame.data(), frame.size(), markDirty)) return false;
