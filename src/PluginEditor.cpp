@@ -321,6 +321,7 @@ void OpenAmNl1Editor::openPatchBrowserOverlay() {
                         patchBrowser_->reload();
                 });
         };
+        cb.onRescan = [this]() { proc_.syncPatchBankManager(); };
 
         patchBrowser_ = std::make_unique<suite::PatchBrowserComponent>(proc_.patchBankManager(), std::move(cb));
         patchBrowser_->setTheme(suite::ToolbarTheme::forTheme(uiTheme_, juce::Colour(0xFFC41E26)));
