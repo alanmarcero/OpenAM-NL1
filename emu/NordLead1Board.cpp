@@ -832,7 +832,7 @@ void NordLead1Board::renderAudio(float* outLeft, float* outRight, int numFrames)
 }
 
 void NordLead1Board::sendMidiByte(uint8_t byte) {
-    if (midiInQueue_.size() < 4096) {
+    if (midiInQueue_.size() < 16384) {
         midiInQueue_.push_back(byte);
     }
 }
