@@ -25,7 +25,7 @@ F0 33 0F 04 01 <slot 0x00..0x27> <132 low-first nibbles> F7
 
 ## Usage
 
-- **In OpenAM-NL1's Patch & Bank Browser:** `Alan M Bank A` is embedded read-only at the top of the bank list and is the default startup bank when a ROM is loaded with no saved session (loading `P01` `BA Bass 2`, with toolbar prev/next stepping through `P01–P40`). Selecting a patch streams only that single 139-byte frame as a **Slot A edit-buffer dump** (`type = 0x00, spec = 0x00`, keeping `dev = 0x0F`), so startup and auditioning never overwrite User RAM slots `01–40` in the emulated `24C16` EEPROM. Use the front-panel **STORE** workflow to save a patch into a User slot.
+- **In OpenAM-NL1's Patch & Bank Browser:** `Alan M Bank A` is embedded read-only at the top of the bank list (while startup with no saved session defaults to factory `ROM 41` from the user's EPROM; toolbar prev/next steps through `P01–P40` once a bundled patch is selected). Selecting a patch streams only that single 139-byte frame as a **Slot A edit-buffer dump** (`type = 0x00, spec = 0x00`, keeping `dev = 0x0F`), so auditioning never overwrites User RAM slots `01–40` in the emulated `24C16` EEPROM. Use the front-panel **STORE** workflow to save a patch into a User slot.
 - **Full 40-slot RAM load (plugin or hardware):** Drag and drop `Alan_M_NL1_Bank_A.syx` onto OpenAM-NL1 (or click **LOAD .SYX**) to write all 40 Bank 1 RAM slots (`User 01–40`). On real Nord Lead 1 hardware, set Global MIDI Channel to 16 (or rewrite byte 2 to match your Global Channel) and disable Memory Protect before sending.
 
 ## Patch list
