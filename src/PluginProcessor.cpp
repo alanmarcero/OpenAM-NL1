@@ -14,6 +14,40 @@ constexpr int kDefaultFactoryProgram = 40; // ROM 41
 constexpr size_t kNl1ProgFrameBytes = 139;
 constexpr size_t kNl1ProgPayloadOffset = 6;
 constexpr size_t kNl1ProgPayloadBytes = 132;
+constexpr size_t kNl1UserEepromBytes = 2000; // 40 slots x 50 bytes; globals start at 2000
+
+void streamSysexLocked(nl1::NordLead1Board& board, const uint8_t* bytes, size_t len, bool turbo) {
+    // MC68331 QSM SCI RX at SCCR0=17 drains 1 byte per 0.324 ms; pace slightly slower so queues never lag or drop bytes.
+    const double msPerByte = turbo ? 0.34 : 0.45;
+    const double chunkPadMs = turbo ? 2.0 : 4.0;
+    size_t pos = 0;
+    while (pos < len) {
+        const size_t chunk = std::min<size_t>(64, len - pos);
+        board.sendMidiMessage(bytes + pos, chunk);
+        board.advanceMs(double(chunk) * msPerByte + chunkPadMs);
+        pos += chunk;
+    }
+    board.advanceMs(120.0);
+}
+
+void seedBlankUserEepromLocked(nl1::NordLead1Board& board, bool turbo) {
+    const auto& ee = board.eeprom().data();
+    // Wait for v2.70's formatted-EEPROM signature (0xCB/0xCA at 0x7FD..0x7FE) so minimal test ROMs skip seeding.
+    if (ee[0x7FD] != 0xCBu || ee[0x7FE] != 0xCAu) return;
+    if (std::any_of(ee.begin(), ee.begin() + kNl1UserEepromBytes, [](uint8_t b) { return b != 0xFFu; }))
+        return;
+
+    const auto* raw = reinterpret_cast<const uint8_t*>(nl1presets::Alan_M_NL1_Bank_A_syx);
+    const size_t totalBytes = size_t(std::max(0, nl1presets::Alan_M_NL1_Bank_A_syxSize));
+    const size_t count = totalBytes / kNl1ProgFrameBytes;
+    if (raw == nullptr || count == 0) return;
+
+    std::vector<uint8_t> bank(raw, raw + count * kNl1ProgFrameBytes);
+    const uint8_t globalCh = uint8_t(ee[2006] & 0x0Fu);
+    for (size_t i = 0; i < count; ++i)
+        bank[i * kNl1ProgFrameBytes + 2] = globalCh;
+    streamSysexLocked(board, bank.data(), bank.size(), turbo);
+}
 
 const juce::StringArray& bundledBankANames() {
     static const juce::StringArray names = []() {
@@ -245,7 +279,9 @@ OpenAmNl1Processor::OpenAmNl1Processor()
 
     lastSession_.initialize();
     if (!stateRestored_ && board_ && board_->hasRom()) {
+        const bool turbo = getExtendedSettings().rt.turboMidi;
         const juce::ScopedLock sl(boardLock_);
+        seedBlankUserEepromLocked(*board_, turbo);
         currentProgram_.store(kDefaultFactoryProgram, std::memory_order_relaxed);
         activeBundledSlot_.store(-1, std::memory_order_relaxed);
         board_->advanceMs(15.0);
@@ -332,6 +368,9 @@ bool OpenAmNl1Processor::loadRomBytesInternal(const uint8_t* data, size_t len,
         uiButtonMaskShadow_.store(0u, std::memory_order_release);
         board_->setButtonMask(0);
         board_->fastBoot();
+        if (loadDefaultPatch) {
+            seedBlankUserEepromLocked(*board_, getExtendedSettings().rt.turboMidi);
+        }
         pushAllParametersToBoardLocked();
         if (loadDefaultPatch) {
             currentProgram_.store(kDefaultFactoryProgram, std::memory_order_relaxed);
@@ -427,14 +466,7 @@ bool OpenAmNl1Processor::sendSysexBytes(const uint8_t* bytes, size_t len, bool m
     {
         const juce::ScopedLock sl(boardLock_);
         if (board_ && board_->hasRom()) {
-            size_t pos = 0;
-            while (pos < len) {
-                const size_t chunk = std::min<size_t>(64, len - pos);
-                board_->sendMidiMessage(bytes + pos, chunk);
-                board_->advanceMs(turbo ? (double(chunk) * 0.20 + 2.0) : (double(chunk) * 0.45 + 4.0));
-                pos += chunk;
-            }
-            board_->advanceMs(30.0);
+            streamSysexLocked(*board_, bytes, len, turbo);
             publishUiSnapshot();
             ok = true;
         }
@@ -1130,24 +1162,33 @@ void OpenAmNl1Processor::uiSendMidiNote(int midiNote, bool down, uint8_t velocit
 }
 
 void OpenAmNl1Processor::uiSetExpansion12Voice(bool enable12v) {
+    const int prevProg = std::clamp(currentProgram_.load(std::memory_order_relaxed), 0, 98);
+    const int prevBundled = activeBundledSlot_.load(std::memory_order_relaxed);
+    bool changedWithRom = false;
     boardSwapBusy_.store(true, std::memory_order_release);
     {
         const juce::ScopedLock sl(boardLock_);
         if (board_ && board_->isExpansion12Voice() != enable12v) {
             board_->setExpansion12Voice(enable12v);
             if (board_->hasRom()) {
+                changedWithRom = true;
                 uiCmdQueue_.clear();
                 activeBundledSlot_.store(-1, std::memory_order_relaxed);
                 activeTapCount_ = 0;
                 uiButtonMaskShadow_.store(0u, std::memory_order_release);
                 board_->setButtonMask(0);
                 board_->fastBoot();
+                board_->advanceMs(15.0);
+                board_->sendMidiProgramChange(0, uint8_t(prevProg));
+                board_->advanceMs(35.0);
                 pushAllParametersToBoardLocked();
             }
             publishUiSnapshot();
         }
     }
     boardSwapBusy_.store(false, std::memory_order_release);
+    if (changedWithRom && prevBundled >= 0)
+        loadBundledPatch(prevBundled, false);
     lastSession_.markDirty();
 }
 
@@ -1163,8 +1204,15 @@ void OpenAmNl1Processor::uiHardReset(bool authenticColdBoot) {
             board_->setButtonMask(0);
             if (board_->hasRom()) {
                 board_->reset();
-                if (!authenticColdBoot)
+                if (!authenticColdBoot) {
                     board_->fastBoot();
+                    currentProgram_.store(kDefaultFactoryProgram, std::memory_order_relaxed);
+                    board_->advanceMs(15.0);
+                    board_->sendMidiProgramChange(0, uint8_t(kDefaultFactoryProgram));
+                    board_->advanceMs(35.0);
+                } else {
+                    currentProgram_.store(0, std::memory_order_relaxed);
+                }
                 pushAllParametersToBoardLocked();
             }
             publishUiSnapshot();
@@ -1372,9 +1420,10 @@ void OpenAmNl1Processor::setStateInformation(const void* data, int sizeInBytes) 
                 hasRom = board_->hasRom();
 
                 if (hasRom) {
-                    // Phase 0 FIXED ORDER: reset() -> fastBoot() -> Program Change -> settle -> restore live knob/edit overrides!
+                    // Phase 0 FIXED ORDER: reset() -> fastBoot() -> seed blank User EEPROM -> Program Change -> settle -> restore live knob/edit overrides!
                     board_->reset();
                     board_->fastBoot();
+                    seedBlankUserEepromLocked(*board_, getExtendedSettings().rt.turboMidi);
                     board_->sendMidiProgramChange(0, uint8_t(prog));
                     board_->advanceMs(35.0);
                     pushAllParametersToBoardLocked();
