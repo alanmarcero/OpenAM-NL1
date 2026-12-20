@@ -157,12 +157,12 @@ int runUiInteractionChecks() {
         }
     };
 
-    // 0. Startup default patch selection (checked before mode_12v reboot clears activeBundledSlot_)
+    // 0. Startup default patch selection
     check(proc.getNumPrograms() == 99, "getNumPrograms() remains 99");
     if (proc.getUiSnapshot().romLoaded) {
-        check(proc.currentPatchUri() == "nl1_alan_m_bank_a::0" && proc.currentPatchName() == "BA Bass 2"
+        check(proc.currentPatchUri() == "nl1_hw::40" && proc.currentPatchName() == "ROM 41"
                   && !proc.isPatchDirty(),
-              "Startup with ROM selects bundled slot 0 (BA Bass 2) without marking patch dirty");
+              "Startup with ROM selects factory ROM 41 without marking patch dirty");
         check(!proc.lastSessionForTesting().isDirty() && proc.patchBankManager().recents().isEmpty(),
               "Startup default patch load does not dirty LastSessionState or record recents");
         juce::String toolbarPatchText;
@@ -177,7 +177,7 @@ int runUiInteractionChecks() {
                 }
             }
         }
-        check(toolbarPatchText == "BA Bass 2  v", "Editor toolbar shows BA Bass 2 immediately on ROM startup");
+        check(toolbarPatchText == "ROM 41  v", "Editor toolbar shows ROM 41 immediately on ROM startup");
     } else {
         check(proc.currentPatchUri() == "nl1_hw::0" && !proc.isPatchDirty(),
               "No-ROM startup stays safely on hardware slot 0");
@@ -461,27 +461,33 @@ int runUiInteractionChecks() {
         OpenAmNl1Processor p1;
         p1.prepareToPlay(48000.0, 512);
         check(p1.loadRomFile(probeRomFile), "Cold ROM file load succeeded");
-        check(p1.currentPatchUri() == "nl1_alan_m_bank_a::0" && p1.currentPatchName() == "BA Bass 2",
-              "Interactive loadRomFile selects bundled slot 0 (BA Bass 2)");
+        check(p1.currentPatchUri() == "nl1_hw::40" && p1.currentPatchName() == "ROM 41",
+              "Interactive loadRomFile selects factory ROM 41");
         check(p1.getRomSha256().length() == 64 && p1.getRomCrc32Hex().length() == 8, "ROM SHA-256 & CRC32 computed");
 
-        p1.stepPatch(-1);
-        check(p1.currentPatchUri() == "nl1_alan_m_bank_a::39" && p1.currentPatchName() == "PLK Pluck 9",
-              "stepPatch(-1) wraps bundled slot 0 to 39 (PLK Pluck 9)");
-        p1.stepPatch(1);
-        check(p1.currentPatchUri() == "nl1_alan_m_bank_a::0" && p1.currentPatchName() == "BA Bass 2",
-              "stepPatch(1) wraps bundled slot 39 back to 0 (BA Bass 2)");
-        p1.stepPatch(1);
-        check(p1.currentPatchUri() == "nl1_alan_m_bank_a::1" && p1.currentPatchName() == "BA Bass 6",
-              "stepPatch(1) advances bundled slot 0 to 1 (BA Bass 6)");
+        const auto& p1Banks = p1.patchBankManager().banks();
+        if (!p1Banks.empty() && p1Banks[0].patches.size() > 5) {
+            check(p1.loadPatch(p1Banks[0].patches[0])
+                      && p1.currentPatchUri() == "nl1_alan_m_bank_a::0"
+                      && p1.currentPatchName() == "BA Bass 2",
+                  "Loading bundled slot 0 updates active URI and name when ROM is loaded");
+            p1.stepPatch(-1);
+            check(p1.currentPatchUri() == "nl1_alan_m_bank_a::39" && p1.currentPatchName() == "PLK Pluck 9",
+                  "stepPatch(-1) wraps bundled slot 0 to 39 (PLK Pluck 9)");
+            p1.stepPatch(1);
+            check(p1.currentPatchUri() == "nl1_alan_m_bank_a::0" && p1.currentPatchName() == "BA Bass 2",
+                  "stepPatch(1) wraps bundled slot 39 back to 0 (BA Bass 2)");
+            p1.stepPatch(1);
+            check(p1.currentPatchUri() == "nl1_alan_m_bank_a::1" && p1.currentPatchName() == "BA Bass 6",
+                  "stepPatch(1) advances bundled slot 0 to 1 (BA Bass 6)");
+        }
 
         const auto noopSyx = tmpDir.getChildFile("noop.syx");
         const uint8_t noopBytes[4] = { 0xF0u, 0x33u, 0x0Fu, 0xF7u };
         noopSyx.replaceWithData(noopBytes, sizeof(noopBytes));
-        check(p1.loadSysexFile(noopSyx) && p1.currentPatchUri() == "nl1_hw::0",
+        check(p1.loadSysexFile(noopSyx) && p1.currentPatchUri() == "nl1_hw::40",
               "loadSysexFile clears active bundled patch selection");
 
-        const auto& p1Banks = p1.patchBankManager().banks();
         if (!p1Banks.empty() && p1Banks[0].patches.size() > 5) {
             check(p1.loadPatch(p1Banks[0].patches[5])
                       && p1.currentPatchUri() == "nl1_alan_m_bank_a::5"
@@ -625,6 +631,10 @@ int runUiInteractionChecks() {
         sp.setPlayConfigDetails(0, 2, 48000.0, 4096);
         sp.prepareToPlay(48000.0, 4096);
         check(sp.loadRomFile(juce::File(romPath)), "Real NL1 ROM loads for the stuck-note checks");
+        // Use short-release Alan M Bank A slot 0; default ROM 41 has a ~2 s release tail.
+        const auto& spBanks = sp.patchBankManager().banks();
+        check(!spBanks.empty() && !spBanks[0].patches.empty() && sp.loadPatch(spBanks[0].patches[0]),
+              "Loaded short-release patch for stuck-note checks");
         struct TimedMidi { int at; juce::MidiMessage msg; };
         // Plays the events like a host and returns the peak of the last 100 ms, 500 ms after the last event
         auto tailPeak = [&](int blockSize, const std::vector<TimedMidi>& events, int bypassFrom = -1, int bypassTo = -1) {

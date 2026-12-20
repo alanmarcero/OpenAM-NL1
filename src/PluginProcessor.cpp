@@ -10,6 +10,7 @@ namespace {
 constexpr const char* kBundledBankAId = "nl1_alan_m_bank_a";
 constexpr const char* kBundledBankAName = "Alan M Bank A";
 constexpr int kBundledBankACount = 40;
+constexpr int kDefaultFactoryProgram = 40; // ROM 41
 constexpr size_t kNl1ProgFrameBytes = 139;
 constexpr size_t kNl1ProgPayloadOffset = 6;
 constexpr size_t kNl1ProgPayloadBytes = 132;
@@ -243,9 +244,14 @@ OpenAmNl1Processor::OpenAmNl1Processor()
     abSlots_.captureCurrentIntoActive(savedEditBlob_);
 
     lastSession_.initialize();
-    if (!stateRestored_ && board_ && board_->hasRom() && loadBundledPatch(0, false)) {
-        undoManager_.reset(savedEditBlob_);
-        abSlots_.captureCurrentIntoActive(savedEditBlob_);
+    if (!stateRestored_ && board_ && board_->hasRom()) {
+        const juce::ScopedLock sl(boardLock_);
+        currentProgram_.store(kDefaultFactoryProgram, std::memory_order_relaxed);
+        activeBundledSlot_.store(-1, std::memory_order_relaxed);
+        board_->advanceMs(15.0);
+        board_->sendMidiProgramChange(0, uint8_t(kDefaultFactoryProgram));
+        board_->advanceMs(35.0);
+        publishUiSnapshot();
     }
     if (juce::MessageManager::getInstanceWithoutCreating() != nullptr)
         startTimerHz(30);
@@ -327,6 +333,12 @@ bool OpenAmNl1Processor::loadRomBytesInternal(const uint8_t* data, size_t len,
         board_->setButtonMask(0);
         board_->fastBoot();
         pushAllParametersToBoardLocked();
+        if (loadDefaultPatch) {
+            currentProgram_.store(kDefaultFactoryProgram, std::memory_order_relaxed);
+            board_->advanceMs(15.0);
+            board_->sendMidiProgramChange(0, uint8_t(kDefaultFactoryProgram));
+            board_->advanceMs(35.0);
+        }
         midiOutFramer_.reset();
         {
             std::lock_guard<std::mutex> ml(metaMutex_);
@@ -341,8 +353,6 @@ bool OpenAmNl1Processor::loadRomBytesInternal(const uint8_t* data, size_t len,
 
     if (sourceFile.existsAsFile()) saveLastRomPath(sourceFile);
     lastSession_.markDirty();
-    if (loadDefaultPatch && activeBundledSlot_.load(std::memory_order_relaxed) < 0)
-        loadBundledPatch(0, false);
     return true;
 }
 
