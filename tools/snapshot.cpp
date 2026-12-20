@@ -721,6 +721,127 @@ int runUiInteractionChecks() {
                     pedalBypassPk, pedalCc120Pk);
         check(pedalBypassPk < 1e-4f && pedalCc120Pk < 1e-4f, "Bypass and CC 120 end notes held by the sustain pedal");
 
+        // Regression: fresh real-ROM startup seeds blank User 01-40 with Alan M Bank A and keeps ROM 41 active.
+        auto playPeak = [&](OpenAmNl1Processor& proc, int holdBlocks) {
+            juce::AudioBuffer<float> buf(2, 512);
+            juce::MidiBuffer m;
+            m.addEvent(on(60), 0);
+            float pk = 0.0f;
+            for (int i = 0; i < holdBlocks; ++i) {
+                buf.clear();
+                proc.processBlock(buf, m);
+                m.clear();
+                pk = std::max({ pk, buf.getMagnitude(0, 0, 512), buf.getMagnitude(1, 0, 512) });
+            }
+            m.addEvent(off(60), 0);
+            buf.clear();
+            proc.processBlock(buf, m);
+            return pk;
+        };
+        auto checkAllUserSlotsPopulated = [&](OpenAmNl1Processor& proc) {
+            const auto eeFile = juce::File::createTempFile(".bin");
+            const bool exported = proc.exportEepromDump(eeFile);
+            juce::MemoryBlock eeMb;
+            const bool loaded = exported && eeFile.loadFileAsData(eeMb) && eeMb.getSize() == nl1::I2cEeprom24C16::kSize;
+            eeFile.deleteFile();
+            if (!loaded) return false;
+            const auto* ee = static_cast<const uint8_t*>(eeMb.getData());
+            for (int s = 0; s < 40; ++s) {
+                bool anyData = false;
+                for (int k = 0; k < 50; ++k)
+                    if (ee[s * 50 + k] != 0xFFu) anyData = true;
+                if (!anyData) return false;
+            }
+            return true;
+        };
+
+        {
+            OpenAmNl1Processor seedProc;
+            seedProc.setPlayConfigDetails(0, 2, 48000.0, 512);
+            seedProc.prepareToPlay(48000.0, 512);
+            check(seedProc.loadRomFile(juce::File(romPath)), "Seed test loads real NL1 ROM");
+            check(checkAllUserSlotsPopulated(seedProc), "Fresh ROM load seeds all 40 blank User EEPROM slots");
+            check(seedProc.currentPatchUri() == "nl1_hw::40" && seedProc.getUiSnapshot().displayText == "41",
+                  "Fresh ROM load leaves display and program on ROM 41");
+
+            seedProc.uiSelectProgram(0);
+            const float user1Pk = playPeak(seedProc, 32);
+            seedProc.uiSelectProgram(39);
+            const float user40Pk = playPeak(seedProc, 32);
+            check(user1Pk > 0.02f && user40Pk > 0.02f, "Seeded User 01 and User 40 produce audible audio");
+
+            // 12V <-> 4V toggle preserves ROM 41 instead of dropping onto User 01
+            seedProc.uiSelectProgram(40);
+            (void)playPeak(seedProc, 4);
+            seedProc.uiSetExpansion12Voice(false);
+            check(seedProc.getCurrentProgram() == 40 && seedProc.getUiSnapshot().displayText == "41",
+                  "Switching 12V -> 4V preserves ROM 41");
+            const float mode4Pk = playPeak(seedProc, 32);
+            check(mode4Pk > 0.02f, "ROM 41 remains audible after switching to 4V mode");
+            seedProc.uiSetExpansion12Voice(true);
+            check(seedProc.getCurrentProgram() == 40 && seedProc.getUiSnapshot().displayText == "41",
+                  "Switching 4V -> 12V preserves ROM 41");
+
+            // Reset restores ROM 41 instead of leaving currentProgram_ out of sync with User 01
+            seedProc.uiSelectProgram(12);
+            seedProc.uiHardReset(false);
+            check(seedProc.getCurrentProgram() == 40 && seedProc.getUiSnapshot().displayText == "41",
+                  "uiHardReset(false) resets both hardware display and currentProgram_ to ROM 41");
+
+            // Full-bank SysEx load under turboMidi=true writes through slot 40 before returning
+            auto turboExt = seedProc.getExtendedSettings();
+            turboExt.rt.turboMidi = true;
+            seedProc.applyExtendedSettings(turboExt, false);
+            auto readEeprom = [&](OpenAmNl1Processor& proc) {
+                std::vector<uint8_t> out;
+                const auto f = juce::File::createTempFile(".bin");
+                juce::MemoryBlock mb;
+                if (proc.exportEepromDump(f) && f.loadFileAsData(mb) && mb.getSize() == nl1::I2cEeprom24C16::kSize) {
+                    const auto* ptr = static_cast<const uint8_t*>(mb.getData());
+                    out.assign(ptr, ptr + mb.getSize());
+                }
+                f.deleteFile();
+                return out;
+            };
+            const auto eeBefore = readEeprom(seedProc);
+            std::vector<uint8_t> mutatedBank(
+                reinterpret_cast<const uint8_t*>(nl1presets::Alan_M_NL1_Bank_A_syx),
+                reinterpret_cast<const uint8_t*>(nl1presets::Alan_M_NL1_Bank_A_syx) + nl1presets::Alan_M_NL1_Bank_A_syxSize);
+            // Flip Osc 2 semitone nibble in slot 40 (last frame in the bank) to detect truncated queue drains.
+            mutatedBank[39 * 139 + 6] ^= 0x01u;
+            const auto fullBankFile = juce::File::createTempFile(".syx");
+            fullBankFile.replaceWithData(mutatedBank.data(), mutatedBank.size());
+            const bool loadedBank = seedProc.loadSysexFile(fullBankFile);
+            fullBankFile.deleteFile();
+            const auto eeAfter = readEeprom(seedProc);
+            const bool slot40Updated = eeBefore.size() == nl1::I2cEeprom24C16::kSize
+                && eeAfter.size() == nl1::I2cEeprom24C16::kSize
+                && !std::equal(eeBefore.begin() + 39 * 50, eeBefore.begin() + 40 * 50, eeAfter.begin() + 39 * 50);
+            check(loadedBank && slot40Updated,
+                  "Full-bank loadSysexFile under turboMidi=true writes slot 40 before returning");
+
+            // setStateInformation() with a blank formatted EEPROM (0..1999 == 0xFF, real v2.70 globals at 2000..2047) auto-seeds
+            juce::MemoryBlock blankState;
+            seedProc.getStateInformation(blankState);
+            if (auto xml = juce::AudioProcessor::getXmlFromBinary(blankState.getData(), int(blankState.getSize()))) {
+                if (auto* hw = xml->getChildByName("HardwareState");
+                    hw != nullptr && eeBefore.size() == nl1::I2cEeprom24C16::kSize) {
+                    std::array<uint8_t, nl1::I2cEeprom24C16::kSize> eeBlank{};
+                    eeBlank.fill(0xFFu);
+                    std::copy(eeBefore.begin() + 2000, eeBefore.end(), eeBlank.begin() + 2000);
+                    hw->setAttribute("eeprom24c16", juce::Base64::toBase64(eeBlank.data(), eeBlank.size()));
+                    hw->setAttribute("program", 0);
+                }
+                juce::MemoryBlock patchedState;
+                juce::AudioProcessor::copyXmlToBinary(*xml, patchedState);
+                seedProc.setStateInformation(patchedState.getData(), int(patchedState.getSize()));
+                check(checkAllUserSlotsPopulated(seedProc),
+                      "setStateInformation() auto-seeds blank formatted User EEPROM 01-40");
+                check(playPeak(seedProc, 32) > 0.02f,
+                      "User 01 plays audibly after restoring a blank formatted EEPROM state");
+            }
+        }
+
         // A note-off must still end its note after the channel filter or scale lock changes
         const auto unlocked = sp.getExtendedSettings();
         auto filtered = unlocked;
