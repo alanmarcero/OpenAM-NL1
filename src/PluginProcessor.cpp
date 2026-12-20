@@ -916,6 +916,7 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
 void OpenAmNl1Processor::processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) {
     // The host drops MIDI while bypassed, so a note-off sent then would be lost.
     if (!bypassReleased_ && !boardSwapBusy_.load(std::memory_order_acquire) && board_) {
+        heldMidi_.clear();
         releaseTrackedNotes(-1);
         bypassReleased_ = true;
     }
