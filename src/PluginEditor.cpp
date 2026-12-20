@@ -103,6 +103,10 @@ OpenAmNl1Editor::OpenAmNl1Editor(OpenAmNl1Processor& proc)
 }
 
 OpenAmNl1Editor::~OpenAmNl1Editor() {
+    if (auditionActive_) {
+        auditionActive_ = false;
+        proc_.uiSendMidiNote(60, false, 0);
+    }
     stopTimer();
     setLookAndFeel(nullptr);
 }
@@ -271,10 +275,16 @@ void OpenAmNl1Editor::openPatchBrowserOverlay() {
                 patchBrowser_->setCurrentPatchUri(rec.uri, false);
         };
         cb.onAutoAudition = [this]() {
+            const uint64_t gen = ++auditionGen_;
+            if (auditionActive_)
+                proc_.uiSendMidiNote(60, false, 0);
             proc_.uiSendMidiNote(60, true, 105);
-            juce::Timer::callAfterDelay(260, [safe = juce::Component::SafePointer<OpenAmNl1Editor>(this)]() {
-                if (safe != nullptr)
-                    safe->proc_.uiSendMidiNote(60, false, 0);
+            auditionActive_ = true;
+            juce::Timer::callAfterDelay(260, [safe = juce::Component::SafePointer<OpenAmNl1Editor>(this), gen]() {
+                if (safe == nullptr || safe->auditionGen_ != gen)
+                    return;
+                safe->auditionActive_ = false;
+                safe->proc_.uiSendMidiNote(60, false, 0);
             });
         };
         cb.onRevertPatch = [this]() { proc_.revertCurrentPatch(); };

@@ -51,6 +51,8 @@ private:
 
     bool hoverBarEnabled_ = true;
     bool qwertyEnabled_ = false;
+    bool auditionActive_ = false;
+    uint64_t auditionGen_ = 0;
     suite::UiTheme uiTheme_ = suite::UiTheme::Original;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OpenAmNl1Editor)

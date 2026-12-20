@@ -217,21 +217,22 @@ private:
     double pitIrqCycleAccum_ = 0.0;
     double resamplePhase_ = 0.0;
     uint32_t cpuSubCounter_ = 0;
-    // 4-pole Butterworth anti-aliasing reconstruction filter (native DSP rate -> host rate)
+    // 12th-order Chebyshev Type II anti-aliasing reconstruction filter (native DSP rate -> host rate)
+    static constexpr int kReconSections = 6;
     struct Bq2 {
-        float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f, a1 = 0.0f, a2 = 0.0f, z1 = 0.0f, z2 = 0.0f;
-        void reset() noexcept { z1 = z2 = 0.0f; }
-        inline float process(float x) noexcept {
-            float y = b0 * x + z1;
+        double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0, z1 = 0.0, z2 = 0.0;
+        void reset() noexcept { z1 = z2 = 0.0; }
+        inline double process(double x) noexcept {
+            const double y = b0 * x + z1;
             z1 = b1 * x - a1 * y + z2;
             z2 = b2 * x - a2 * y;
-            if (z1 > -1e-20f && z1 < 1e-20f) z1 = 0.0f;
-            if (z2 > -1e-20f && z2 < 1e-20f) z2 = 0.0f;
+            if (z1 > -1e-24 && z1 < 1e-24) z1 = 0.0;
+            if (z2 > -1e-24 && z2 < 1e-24) z2 = 0.0;
             return y;
         }
     };
-    Bq2 reconL_[2]{};
-    Bq2 reconR_[2]{};
+    Bq2 reconL_[kReconSections]{};
+    Bq2 reconR_[kReconSections]{};
     bool reconActive_ = false;
     void updateReconFilter();
     // 4-point Hermite resampler history (stereo)

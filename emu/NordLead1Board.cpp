@@ -141,7 +141,7 @@ void NordLead1Board::reset() {
     cpuSubCounter_ = 0;
     std::memset(histL_, 0, sizeof(histL_));
     std::memset(histR_, 0, sizeof(histR_));
-    for (int i = 0; i < 2; ++i) { reconL_[i].reset(); reconR_[i].reset(); }
+    for (int i = 0; i < kReconSections; ++i) { reconL_[i].reset(); reconR_[i].reset(); }
     dcX1L_ = dcY1L_ = 0.0f;
     dcX1R_ = dcY1R_ = 0.0f;
 
@@ -153,26 +153,37 @@ void NordLead1Board::reset() {
 void NordLead1Board::updateReconFilter() {
     reconActive_ = (hostSampleRate_ < nativeDspRateHz_ - 1.0);
     if (reconActive_) {
-        constexpr double kTwoPi = 6.28318530717958647692;
-        const double fc = std::clamp(std::min(hostSampleRate_ * 0.43, nativeDspRateHz_ * 0.45), 100.0, nativeDspRateHz_ * 0.45);
-        const double w = kTwoPi * fc / nativeDspRateHz_;
-        const double cw = std::cos(w), sw = std::sin(w);
-        static constexpr double kQs[2] = { 0.541196100146197, 1.3065629648763766 };
-        for (int i = 0; i < 2; ++i) {
-            const double al = sw / (2.0 * kQs[i]);
-            const double ia = 1.0 / (1.0 + al);
-            const float b0 = float((1.0 - cw) * 0.5 * ia);
-            const float b1 = float((1.0 - cw) * ia);
-            const float a1 = float(-2.0 * cw * ia);
-            const float a2 = float((1.0 - al) * ia);
-            reconL_[i].b0 = reconR_[i].b0 = b0;
-            reconL_[i].b1 = reconR_[i].b1 = b1;
-            reconL_[i].b2 = reconR_[i].b2 = b0;
+        constexpr double kPi = 3.14159265358979323846;
+        constexpr int kOrder = kReconSections * 2;
+        constexpr double kStopAttenDb = 60.0;
+        const double fStop = std::clamp(hostSampleRate_ * 0.54, 100.0, nativeDspRateHz_ * 0.46);
+        const double wa = std::tan(kPi * fStop / nativeDspRateHz_);
+        const double eps = 1.0 / std::sqrt(std::pow(10.0, kStopAttenDb / 10.0) - 1.0);
+        const double mu = std::asinh(1.0 / eps) / static_cast<double>(kOrder);
+        for (int i = 0; i < kReconSections; ++i) {
+            const double theta = kPi * static_cast<double>(2 * i + 1) / static_cast<double>(2 * kOrder);
+            const double pRe = -std::sinh(mu) * std::sin(theta);
+            const double pIm = std::cosh(mu) * std::cos(theta);
+            const double denom = pRe * pRe + pIm * pIm;
+            const double sRe = wa * (pRe / denom);
+            const double sIm = wa * (-pIm / denom);
+            const double zIm = wa / std::cos(theta);
+            const double sMag2 = sRe * sRe + sIm * sIm;
+            const double a0 = 1.0 - 2.0 * sRe + sMag2;
+            const double a1 = (2.0 * sMag2 - 2.0) / a0;
+            const double a2 = (1.0 + 2.0 * sRe + sMag2) / a0;
+            const double zMag2 = zIm * zIm;
+            const double rawB0 = 1.0 + zMag2;
+            const double rawB1 = 2.0 * zMag2 - 2.0;
+            const double dc = (rawB0 + rawB1 + rawB0) / (1.0 + a1 + a2);
+            reconL_[i].b0 = reconR_[i].b0 = rawB0 / dc;
+            reconL_[i].b1 = reconR_[i].b1 = rawB1 / dc;
+            reconL_[i].b2 = reconR_[i].b2 = rawB0 / dc;
             reconL_[i].a1 = reconR_[i].a1 = a1;
             reconL_[i].a2 = reconR_[i].a2 = a2;
         }
     }
-    for (int i = 0; i < 2; ++i) { reconL_[i].reset(); reconR_[i].reset(); }
+    for (int i = 0; i < kReconSections; ++i) { reconL_[i].reset(); reconR_[i].reset(); }
 }
 
 void NordLead1Board::setHostSampleRate(double hostRateHz) {
@@ -780,8 +791,13 @@ void NordLead1Board::renderAudio(float* outLeft, float* outRight, int numFrames)
             float nl = float(l24) * kInv24;
             float nr = float(r24) * kInv24;
             if (useRecon) {
-                nl = reconL_[1].process(reconL_[0].process(nl));
-                nr = reconR_[1].process(reconR_[0].process(nr));
+                double dl = double(nl), dr = double(nr);
+                for (int s = 0; s < kReconSections; ++s) {
+                    dl = reconL_[s].process(dl);
+                    dr = reconR_[s].process(dr);
+                }
+                nl = float(dl);
+                nr = float(dr);
             }
             histL_[0] = histL_[1]; histL_[1] = histL_[2]; histL_[2] = histL_[3];
             histL_[3] = nl;
