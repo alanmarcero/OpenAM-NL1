@@ -37,7 +37,8 @@ public:
         BTN_VOICE_MODE     = 4,  // Poly / Legato / Mono (CC 15)
         BTN_UNISON         = 5,  // Unison (CC 16)
         BTN_PORTA_AUTO     = 6,  // Portamento Auto (CC 65)
-        BTN_MOD_WHEEL_DEST = 7,  // Mod Wheel Destination (CC 18)
+        BTN_SHIFT          = 7,  // Shift modifier & Mod Wheel Dest tap (v2.70 0x1087DA / 0x10A88C)
+        BTN_MOD_WHEEL_DEST = 7,  // Shared physical switch with Shift (CC 18)
         BTN_PROG_UP        = 8,  // Program +1
         BTN_PROG_DOWN      = 9,  // Program -1
         BTN_STORE          = 10, // Store
@@ -46,7 +47,8 @@ public:
         BTN_LFO1_DEST      = 13, // LFO 1 Dest (CC 21)
         BTN_LFO2_ARP_MODE  = 14, // LFO 2 / Arp Mode (CC 24)
         BTN_OSC1_WAVE      = 15, // Osc 1 Waveform (CC 30)
-        BTN_SHIFT          = 16, // Shift modifier
+        BTN_MORPH_SET      = 16, // Velocity / Morph Set (v2.70 0x109DAE)
+        BTN_SPECIAL        = 16, // Legacy alias for BTN_MORPH_SET
         BTN_MANUAL         = 17, // Manual mode (WYSIWYG)
         BTN_OSC2_KBD_TRACK = 18, // Osc 2 Kbd Track (CC 34)
         BTN_OSC_SYNC       = 19, // Hard Sync (CC 35)
@@ -54,7 +56,7 @@ public:
         BTN_FILTER_VEL     = 21, // Filter Velocity (CC 45)
         BTN_FILTER_KBD     = 22, // Filter Kbd Track (CC 46)
         BTN_OSC2_WAVE      = 23, // Osc 2 Waveform (CC 31)
-        BTN_SPECIAL        = 24, // Special / Morph
+        BTN_MORPH_CLEAR    = 24, // Velocity / Morph Clear (v2.70 0x109AD0)
         BTN_OCT_UP         = 25, // Octave Shift Up (CC 17)
         BTN_OCT_DOWN       = 26, // Octave Shift Down (CC 17)
         BTN_VALUE_UP       = 28, // Secondary Up
@@ -236,6 +238,7 @@ private:
     void saveLastRomPath(const juce::File& file);
     juce::File readLastRomPath() const;
     juce::MemoryBlock captureKnobStateBlob();
+    void captureSavedKnobSnapshot();
     void applyKnobStateBlob(const juce::MemoryBlock& blob, bool preserveLocked = false);
     void releaseTrackedNotes(int channelOrNegAll) noexcept;
     void refreshAudioThreadSettings();
@@ -245,6 +248,15 @@ private:
     std::unique_ptr<nl1::NordLead1Board> board_;
     juce::AudioProcessorValueTreeState apvts_;
     MidiCcMapping midiCc_;
+    static constexpr size_t kNumKnobParams = 26;
+    std::array<const std::atomic<float>*, kNumKnobParams> knobRawPtrs_{};
+    std::array<const MidiCcMapping::Entry*, kNumKnobParams> knobCcEntries_{};
+    std::array<float, kNumKnobParams> savedKnobVals_{};
+    const std::atomic<float>* outputTrimRaw_ = nullptr;
+    const std::atomic<float>* expansion12vRaw_ = nullptr;
+    float savedOutputTrim_ = 1.85f;
+    float savedExpansion12v_ = 1.0f;
+    bool savedKnobSnapshotValid_ = false;
 
     mutable std::mutex metaMutex_;
     juce::String romLabel_{ "NO ROM" };

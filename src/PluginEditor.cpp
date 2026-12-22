@@ -225,7 +225,10 @@ bool OpenAmNl1Editor::keyPressed(const juce::KeyPress& key) {
         proc_.sendPanic();
         return true;
     }
-    if (key.getModifiers().isCommandDown() && key.getKeyCode() == 'Z') {
+    if (key.getModifiers().isCommandDown() && (key.getKeyCode() == 'Z' || key.getKeyCode() == 'z')) {
+        if ((patchBrowser_ != nullptr && patchBrowser_->isVisible())
+            || (settingsDialog_ != nullptr && settingsDialog_->isVisible()))
+            return false;
         if (key.getModifiers().isShiftDown())
             proc_.performRedo();
         else
@@ -294,31 +297,37 @@ void OpenAmNl1Editor::openPatchBrowserOverlay() {
         cb.onImportFiles = [this]() {
             fileChooser_ = std::make_unique<juce::FileChooser>("Import NL1 SysEx / PCMCIA Bank (.syx)",
                 juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.syx");
+            juce::Component::SafePointer<OpenAmNl1Editor> safe(this);
             fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                [this](const juce::FileChooser& fc) {
+                [safe](const juce::FileChooser& fc) {
+                    if (safe == nullptr) return;
                     const auto f = fc.getResult();
                     if (f.existsAsFile())
-                        proc_.loadSysexFile(f);
+                        safe->proc_.loadSysexFile(f);
                 });
         };
         cb.onExportSyx = [this]() {
             fileChooser_ = std::make_unique<juce::FileChooser>("Export NL1 EEPROM SysEx (.syx)",
                 juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("OpenAM-NL1_Bank.syx"), "*.syx");
+            juce::Component::SafePointer<OpenAmNl1Editor> safe(this);
             fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-                [this](const juce::FileChooser& fc) {
+                [safe](const juce::FileChooser& fc) {
+                    if (safe == nullptr) return;
                     const auto f = fc.getResult();
                     if (f != juce::File())
-                        proc_.exportCurrentSysex(f);
+                        safe->proc_.exportCurrentSysex(f);
                 });
         };
         cb.onLoadCartridge = [this](const juce::String&) {
             fileChooser_ = std::make_unique<juce::FileChooser>("Load Virtual PCMCIA Card (.syx)",
                 juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.syx");
+            juce::Component::SafePointer<OpenAmNl1Editor> safe(this);
             fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                [this](const juce::FileChooser& fc) {
+                [safe](const juce::FileChooser& fc) {
+                    if (safe == nullptr) return;
                     const auto f = fc.getResult();
-                    if (f.existsAsFile() && proc_.importPcmciaCard(f) && patchBrowser_ != nullptr)
-                        patchBrowser_->reload();
+                    if (f.existsAsFile() && safe->proc_.importPcmciaCard(f) && safe->patchBrowser_ != nullptr)
+                        safe->patchBrowser_->reload();
                 });
         };
         cb.onRescan = [this]() { proc_.syncPatchBankManager(); };
@@ -360,28 +369,34 @@ void OpenAmNl1Editor::openExtendedSettingsOverlay() {
     hwInfo.onBrowseRom = [this]() {
         fileChooser_ = std::make_unique<juce::FileChooser>("Select Nord Lead 1 EPROM",
             juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.bin;*.rom;*.zip");
+        juce::Component::SafePointer<OpenAmNl1Editor> safe(this);
         fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-            [this](const juce::FileChooser& fc) {
+            [safe](const juce::FileChooser& fc) {
+                if (safe == nullptr) return;
                 const auto f = fc.getResult();
-                if (f.existsAsFile()) proc_.loadRomFile(f);
+                if (f.existsAsFile()) safe->proc_.loadRomFile(f);
             });
     };
     hwInfo.onBackupNvram = [this]() {
         fileChooser_ = std::make_unique<juce::FileChooser>("Backup 24C16 EEPROM (.bin)",
             juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("nl1_eeprom_backup.bin"), "*.bin");
+        juce::Component::SafePointer<OpenAmNl1Editor> safe(this);
         fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-            [this](const juce::FileChooser& fc) {
+            [safe](const juce::FileChooser& fc) {
+                if (safe == nullptr) return;
                 const auto f = fc.getResult();
-                if (f != juce::File()) proc_.exportEepromDump(f);
+                if (f != juce::File()) safe->proc_.exportEepromDump(f);
             });
     };
     hwInfo.onRestoreNvram = [this]() {
         fileChooser_ = std::make_unique<juce::FileChooser>("Restore NL1 SysEx / Bank",
             juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.syx");
+        juce::Component::SafePointer<OpenAmNl1Editor> safe(this);
         fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-            [this](const juce::FileChooser& fc) {
+            [safe](const juce::FileChooser& fc) {
+                if (safe == nullptr) return;
                 const auto f = fc.getResult();
-                if (f.existsAsFile()) proc_.loadSysexFile(f);
+                if (f.existsAsFile()) safe->proc_.loadSysexFile(f);
             });
     };
 

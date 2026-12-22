@@ -978,55 +978,55 @@ bool NordLead1Board::getLogicalLed(int logicalIdx) const {
     // Each entry: { col (0..5), bit (0..7) } for logical index 0x00..0x30 (0..48)
     struct LedPos { int8_t col; int8_t bit; };
     static constexpr LedPos kMap[49] = {
-        {0, 0}, // 0x00
-        {2, 7}, // 0x01
-        {1, 4}, // 0x02
-        {2, 6}, // 0x03 Osc1 Tri
-        {1, 6}, // 0x04 Osc1 Saw
-        {0, 6}, // 0x05 Osc1 Pulse
-        {1, 5}, // 0x06 Osc2 Tri
-        {0, 5}, // 0x07 Osc2 Saw
-        {5, 6}, // 0x08 Osc2 Pulse
-        {4, 6}, // 0x09 Osc2 Noise
-        {0, 4}, // 0x0A Filter 24dB LP
-        {5, 2}, // 0x0B Filter 12dB LP
-        {4, 2}, // 0x0C Filter BP
-        {3, 2}, // 0x0D Filter HP
-        {1, 7}, // 0x0E Filter KbdTrack 1/3
-        {0, 7}, // 0x0F Filter KbdTrack 2/3
+        {0, 0}, // 0x00 Osc2 Octave Detent
+        {2, 7}, // 0x01 Velocity / Morph Active
+        {1, 4}, // 0x02 Manual Mode
+        {2, 6}, // 0x03 LFO1 Wave Tri
+        {1, 6}, // 0x04 LFO1 Wave Saw
+        {0, 6}, // 0x05 LFO1 Wave S&H
+        {1, 5}, // 0x06 LFO1 Dest Osc1+2
+        {0, 5}, // 0x07 LFO1 Dest Osc2
+        {5, 6}, // 0x08 LFO1 Dest Filter
+        {4, 6}, // 0x09 LFO1 Dest Pulse Width
+        {0, 4}, // 0x0A LFO2/Arp Osc1+2
+        {5, 2}, // 0x0B LFO2/Arp Amp
+        {4, 2}, // 0x0C LFO2/Arp Up
+        {3, 2}, // 0x0D LFO2/Arp Down
+        {1, 7}, // 0x0E Mod Env Dest Osc2
+        {0, 7}, // 0x0F Mod Env Dest FM Amt
         {3, 7}, // 0x10 Slot A
         {4, 7}, // 0x11 Slot B
         {5, 7}, // 0x12 Slot C
         {5, 5}, // 0x13 Slot D
-        {4, 5}, // 0x14 Filter Velocity
-        {3, 4}, // 0x15 Mod Env Dest Osc2
-        {3, 5}, // 0x16 Mod Env Dest FM
-        {2, 5}, // 0x17 Mod Env Dest PW
-        {2, 4}, // 0x18 Osc Sync
+        {4, 5}, // 0x14 Unison
+        {3, 4}, // 0x15 Voice Mode Mono
+        {3, 5}, // 0x16 Voice Mode Legato
+        {2, 5}, // 0x17 Voice Mode Poly
+        {2, 4}, // 0x18 Auto Portamento
         {0, 3}, // 0x19 Octave -2
         {1, 3}, // 0x1A Octave -1
         {2, 3}, // 0x1B Octave 0
         {3, 3}, // 0x1C Octave +1
         {3, 0}, // 0x1D Octave +2
-        {5, 3}, // 0x1E
-        {4, 3}, // 0x1F
-        {5, 4}, // 0x20
-        {4, 4}, // 0x21
-        {2, 2}, // 0x22 LFO1 Wave Tri
-        {1, 2}, // 0x23 LFO1 Wave Saw
-        {0, 2}, // 0x24 LFO1 Wave S&H
+        {5, 3}, // 0x1E Mod Wheel Dest Filter
+        {4, 3}, // 0x1F Mod Wheel Dest FM Amt
+        {5, 4}, // 0x20 Mod Wheel Dest Osc2
+        {4, 4}, // 0x21 Mod Wheel Dest LFO1
+        {2, 2}, // 0x22 Osc1 Wave Tri
+        {1, 2}, // 0x23 Osc1 Wave Saw
+        {0, 2}, // 0x24 Osc1 Wave Pulse
         {-1,-1},// 0x25 (unused)
-        {2, 1}, // 0x26 LFO1 Dest Osc1+2
-        {1, 1}, // 0x27 LFO1 Dest Osc2
-        {3, 6}, // 0x28 LFO1 Dest Filter
-        {3, 1}, // 0x29 LFO1 Dest PW
-        {4, 1}, // 0x2A
-        {5, 1}, // 0x2B
-        {2, 0}, // 0x2C LFO2/Arp
-        {1, 0}, // 0x2D LFO2/Arp
-        {0, 1}, // 0x2E LFO2/Arp
-        {5, 0}, // 0x2F
-        {4, 0}, // 0x30
+        {2, 1}, // 0x26 Osc2 Wave Tri
+        {1, 1}, // 0x27 Osc2 Wave Saw
+        {3, 6}, // 0x28 Osc2 Wave Pulse
+        {3, 1}, // 0x29 Osc2 Wave Noise
+        {4, 1}, // 0x2A Osc2 Kbd Track
+        {5, 1}, // 0x2B Osc Sync
+        {2, 0}, // 0x2C Filter LP 12 dB
+        {1, 0}, // 0x2D Filter LP 24 dB
+        {0, 1}, // 0x2E Filter HP 24 dB
+        {5, 0}, // 0x2F Filter Velocity
+        {4, 0}, // 0x30 Filter Kbd Track
     };
     if (logicalIdx < 0 || logicalIdx >= 49) return false;
     const auto p = kMap[logicalIdx];
