@@ -318,7 +318,9 @@ void NordLead1Panel::buildLayout() {
     using Board = nl1::NordLead1Board;
     using Button = OpenAmNl1Processor;
     auto knob = [&](int adc, const char* label, float x, float y, float initial, bool bipolar = false) {
-        knobs_.push_back({ adc, Button::paramIdForAdc(adc), label, { x - 11, y - 11, 22, 22 }, initial, bipolar });
+        const auto pid = Button::paramIdForAdc(adc);
+        const auto* raw = proc_.apvts().getRawParameterValue(pid);
+        knobs_.push_back({ adc, pid, label, { x - 11, y - 11, 22, 22 }, initial, bipolar, raw, proc_.midiCc().findEntry(raw) });
     };
     auto button = [&](int bit, const char* label, float x, float y, float w = 30, float h = 17) {
         buttons_.push_back({ bit, label, { x, y, w, h } });
@@ -328,20 +330,20 @@ void NordLead1Panel::buildLayout() {
     };
 
     knob(Board::ADC_MASTER_LEVEL, "Master level", 46, 54, 0.92f);
-    button(Button::BTN_SPECIAL, "Velocity / Morph Set", 31, 99);
-    button(kClearMorph, "Velocity / Morph Clear", 31, 127);
+    button(Button::BTN_MORPH_SET, "Velocity / Morph Set", 31, 99);
+    button(Button::BTN_MORPH_CLEAR, "Velocity / Morph Clear", 31, 127);
     button(Button::BTN_MANUAL, "Manual", 31, 159);
 
     knob(Board::ADC_LFO1_RATE, "Rate", 95, 56, 0.38f);
     button(Button::BTN_LFO1_WAVE, "LFO 1 waveform", 117, 44, 16, 29);
-    lamp(34, 141, 47, "", GlyphKind::WaveTri);
-    lamp(35, 141, 58, "", GlyphKind::WaveSaw);
-    lamp(36, 141, 69, "", GlyphKind::WaveSH);
+    lamp(3, 141, 47, "", GlyphKind::WaveTri);
+    lamp(4, 141, 58, "", GlyphKind::WaveSaw);
+    lamp(5, 141, 69, "", GlyphKind::WaveSH);
     button(Button::BTN_LFO1_DEST, "LFO 1 destination", 164, 44, 16, 29);
-    lamp(38, 187, 44, "OSC 1+2");
-    lamp(39, 187, 54, "OSC 2");
-    lamp(40, 187, 64, "FILTER");
-    lamp(41, 187, 74, "P WIDTH");
+    lamp(6, 187, 44, "OSC 1+2");
+    lamp(7, 187, 54, "OSC 2");
+    lamp(8, 187, 64, "FILTER");
+    lamp(9, 187, 74, "P WIDTH");
     knob(Board::ADC_LFO1_AMT, "Amount", 233, 56, 0.0f);
 
     knob(Board::ADC_LFO2_RATE, "Rate", 95, 109, 0.45f);
@@ -359,16 +361,17 @@ void NordLead1Panel::buildLayout() {
     lamp(14, 188, 173, "OSC 2");
     knob(Board::ADC_MOD_ENV_AMT, "Amount", 231, 162, 0.50f, true);
 
-    lamp(3, 273, 51, "", GlyphKind::WaveTri);
-    lamp(4, 273, 61, "", GlyphKind::WaveSaw);
-    lamp(5, 273, 71, "", GlyphKind::WavePulse);
+    lamp(34, 273, 51, "", GlyphKind::WaveTri);
+    lamp(35, 273, 61, "", GlyphKind::WaveSaw);
+    lamp(36, 273, 71, "", GlyphKind::WavePulse);
     button(Button::BTN_OSC1_WAVE, "Osc 1 waveform", 268, 79);
     knob(Board::ADC_FM_AMT, "FM amount", 283, 129, 0.0f);
+    lamp(0, 334, 50);
     knob(Board::ADC_OSC2_SEMI, "Semitones", 334, 65, 0.50f, true);
-    lamp(6, 372, 45, "", GlyphKind::WaveTri);
-    lamp(7, 372, 54, "", GlyphKind::WaveSaw);
-    lamp(8, 372, 63, "", GlyphKind::WavePulse);
-    lamp(9, 372, 72, "NOISE");
+    lamp(38, 372, 45, "", GlyphKind::WaveTri);
+    lamp(39, 372, 54, "", GlyphKind::WaveSaw);
+    lamp(40, 372, 63, "", GlyphKind::WavePulse);
+    lamp(41, 372, 72, "NOISE");
     button(Button::BTN_OSC2_WAVE, "Osc 2 waveform", 368, 79);
     knob(Board::ADC_OSC2_FINE, "Fine tune", 334, 129, 0.50f, true);
     lamp(42, 366, 116, "KBD TRACK");
@@ -423,12 +426,12 @@ void NordLead1Panel::buildLayout() {
     button(Button::BTN_OCT_DOWN, "Octave down", 53, 286);
     button(Button::BTN_OCT_UP, "Octave up", 84, 286);
 
-    // The hardware shares one switch. The destination legend is a separate click target.
+    // The hardware shares bit 7 (Shift / Mod Wheel Dest). The destination legend is a separate click target.
     button(Button::BTN_SHIFT, "Shift", 196, 268, 17, 40);
-    button(Button::BTN_MOD_WHEEL_DEST, "Mod wheel destination", 215, 266, 37, 51);
+    button(kModWheelDestBtn, "Mod wheel destination", 215, 266, 37, 51);
     lamp(33, 219, 272, "LFO 1");
-    lamp(31, 219, 282, "OSC 2");
-    lamp(32, 219, 292, "FM AMT");
+    lamp(32, 219, 282, "OSC 2");
+    lamp(31, 219, 292, "FM AMT");
     lamp(30, 219, 302, "FILTER");
 
     keybedRect_ = { 273, 230, 1203, 240 };
@@ -492,8 +495,66 @@ juce::Rectangle<float> NordLead1Panel::keyCenterRect(int key0to48) const {
     return {};
 }
 
+juce::Point<float> NordLead1Panel::ledPositionForId(int logicalId) const {
+    for (const auto& l : leds_) {
+        if (l.logicalId == logicalId) return l.pos;
+    }
+    return { -1.0f, -1.0f };
+}
+
+uint64_t NordLead1Panel::computeUiHash(const OpenAmNl1Processor::UiSnapshot& s) const noexcept {
+    auto mix = [](uint64_t h, uint64_t v) noexcept {
+        h ^= v;
+        return h * 1099511628211ULL;
+    };
+    uint64_t h = 14695981039346656037ULL;
+    h = mix(h, uint64_t(s.romLoaded ? 1 : 0) | (uint64_t(s.expansion12Voice ? 2 : 0)) | (uint64_t(s.detectedVoices) << 4));
+    h = mix(h, s.ledMask);
+    h = mix(h, s.buttonMask);
+    h = mix(h, uint64_t(s.displayRaw[0]) | (uint64_t(s.displayRaw[1]) << 8));
+    h = mix(h, s.activeNotesLo);
+    h = mix(h, s.activeNotesHi);
+    const int pL = (s.peakL > 0.004f) ? int(std::lround(s.peakL * 64.0f)) : 0;
+    const int pR = (s.peakR > 0.004f) ? int(std::lround(s.peakR * 64.0f)) : 0;
+    h = mix(h, uint64_t(pL) | (uint64_t(pR) << 16));
+    if (pL > 0 || pR > 0) {
+        h = mix(h, uint64_t(std::lround(s.scopeL[0] * 1000.0f) + 2000));
+        h = mix(h, uint64_t(std::lround(s.scopeL[64] * 1000.0f) + 2000));
+    }
+    h = mix(h, uint64_t(std::lround(s.pitchStick * 1000.0f) + 2000));
+    h = mix(h, uint64_t(std::lround(s.modWheel * 1000.0f)));
+    h = mix(h, uint64_t(proc_.midiCc().revision()));
+    for (const auto& k : knobs_) {
+        const float v = MidiCcMapping::valueForEntry(k.ccEntry, k.rawPtr);
+        h = mix(h, uint64_t(std::lround(v * 1000.0f)));
+    }
+    return h;
+}
+
 void NordLead1Panel::timerCallback() {
-    refreshSnapshot();
+    refreshSnapshotIfDirty();
+}
+
+void NordLead1Panel::refreshSnapshotIfDirty() {
+    if (previewOverride_.has_value())
+        return;
+    const auto next = proc_.getUiSnapshot();
+    bool latchChanged = false;
+    if (shiftLatched_ && (next.buttonMask & (1u << OpenAmNl1Processor::BTN_SHIFT)) == 0) {
+        shiftLatched_ = false;
+        latchChanged = true;
+    }
+    if (morphLatched_ && (next.buttonMask & (1u << OpenAmNl1Processor::BTN_MORPH_SET)) == 0) {
+        morphLatched_ = false;
+        latchChanged = true;
+    }
+    const uint64_t h = computeUiHash(next);
+    if (!hasUiHash_ || h != lastUiHash_ || latchChanged) {
+        snap_ = next;
+        lastUiHash_ = h;
+        hasUiHash_ = true;
+        repaint();
+    }
 }
 
 void NordLead1Panel::refreshSnapshot() {
@@ -506,9 +567,11 @@ void NordLead1Panel::refreshSnapshot() {
     if (shiftLatched_ && (snap_.buttonMask & (1u << OpenAmNl1Processor::BTN_SHIFT)) == 0) {
         shiftLatched_ = false;
     }
-    if (morphLatched_ && (snap_.buttonMask & (1u << OpenAmNl1Processor::BTN_SPECIAL)) == 0) {
+    if (morphLatched_ && (snap_.buttonMask & (1u << OpenAmNl1Processor::BTN_MORPH_SET)) == 0) {
         morphLatched_ = false;
     }
+    lastUiHash_ = computeUiHash(snap_);
+    hasUiHash_ = true;
     repaint();
 }
 
@@ -689,10 +752,10 @@ void NordLead1Panel::drawSilkscreen(juce::Graphics& g) const {
     text("BP", 636, 114, 12, 8);
     text("PANIC", 661, 202, 30, 8, pal::navy);
     text("ECHO", 201, 102, 21, 7);
-    text("RND", 203, 114, 17, 7);
-    text("ARP", 203, 120, 17, 7);
+    text("RND", 203, 112, 17, 7);
+    text("UP/DN", 204, 122, 22, 7);
     g.setColour(pal::silk);
-    g.strokePath(juce::Drawable::parseSVGPath("M644 109H642V119H644 M191 97H193V107H191 M193 114H195V123H193"),
+    g.strokePath(juce::Drawable::parseSVGPath("M644 109H642V119H644 M191 97H193V107H191 M193 107H195V117H193 M191 117H193V127H191"),
                  juce::PathStrokeType(0.65f));
 
     heading("PROGRAM", 72, 192, 49);
@@ -1006,7 +1069,7 @@ void NordLead1Panel::drawNordKnob(juce::Graphics& g, const KnobItem& k, float va
 void NordLead1Panel::drawTactileButton(juce::Graphics& g, const ButtonItem& b, bool down, bool hovered, bool latched) const {
     auto r = b.bounds;
     if (b.hwBit == OpenAmNl1Processor::BTN_SHIFT) r.removeFromBottom(10);
-    if (b.hwBit == OpenAmNl1Processor::BTN_MOD_WHEEL_DEST) {
+    if (b.hwBit == kModWheelDestBtn) {
         if (hovered || down) {
             g.setColour(pal::silk);
             g.drawRect(r, 1.0f);
@@ -1293,10 +1356,15 @@ void NordLead1Panel::paint(juce::Graphics& g) {
     g.drawImageTransformed(chassisCache_, juce::AffineTransform::scale(1.0f / kTexScale));
     const std::array<uint8_t, 2> digits { snap_.displayRaw[0], snap_.displayRaw[1] };
     if (lampCache_.isNull() || lastLeds_ != snap_.ledMask || lastDigits_ != digits) {
-        // Use software pixels for the additive pass, even on Direct2D hosts.
-        lampCache_ = chassisCache_.getClippedImage({ 0, 0, kLampWidth * kTexScale, kLampHeight * kTexScale }).createCopy();
+        if (chassisLampBase_.isNull()) {
+            chassisLampBase_ = chassisCache_.getClippedImage({ 0, 0, kLampWidth * kTexScale, kLampHeight * kTexScale }).createCopy();
+        }
+        if (lampCache_.isNull()) {
+            lampCache_ = juce::Image(juce::Image::ARGB, kLampWidth * kTexScale, kLampHeight * kTexScale, false, juce::SoftwareImageType());
+        }
         {
             juce::Graphics lamps(lampCache_);
+            lamps.drawImageAt(chassisLampBase_, 0, 0);
             lamps.addTransform(juce::AffineTransform::scale(float(kTexScale)));
             drawDisplay(lamps, false);
             for (const auto& led : leds_)
@@ -1310,21 +1378,23 @@ void NordLead1Panel::paint(juce::Graphics& g) {
 
     for (int i = 0; i < int(knobs_.size()); ++i) {
         const auto& k = knobs_[size_t(i)];
-        float v = k.defaultVal;
-        if (auto* p = proc_.apvts().getRawParameterValue(k.paramId)) v = p->load();
+        const float v = (k.ccEntry != nullptr || k.rawPtr != nullptr)
+            ? MidiCcMapping::valueForEntry(k.ccEntry, k.rawPtr)
+            : k.defaultVal;
         drawNordKnob(g, k, v, i == hoverKnob_, i == draggingKnob_);
     }
-    const bool clearing = (snap_.buttonMask & (1u << OpenAmNl1Processor::BTN_SPECIAL)) != 0
-                       && (snap_.buttonMask & (1u << OpenAmNl1Processor::BTN_SHIFT)) != 0;
     for (int i = 0; i < int(buttons_.size()); ++i) {
         const auto& b = buttons_[size_t(i)];
         const bool latched = (b.hwBit == OpenAmNl1Processor::BTN_SHIFT && shiftLatched_)
-                          || (b.hwBit == OpenAmNl1Processor::BTN_SPECIAL && morphLatched_);
-        const bool down = b.hwBit == kClearMorph ? clearing : (snap_.buttonMask & (1u << b.hwBit)) != 0;
+                          || (b.hwBit == OpenAmNl1Processor::BTN_MORPH_SET && morphLatched_);
+        const int bit = (b.hwBit == kModWheelDestBtn) ? int(OpenAmNl1Processor::BTN_SHIFT) : b.hwBit;
+        const bool down = (bit >= 0 && bit < 32) ? ((snap_.buttonMask & (1u << bit)) != 0) : false;
         drawTactileButton(g, b, down || latched, i == hoverBtn_, latched);
     }
-    drawHardwareLed(g, { 34, 86 }, morphLatched_);
-    drawHardwareLed(g, { 34, 153 }, (snap_.buttonMask & (1u << OpenAmNl1Processor::BTN_MANUAL)) != 0, true);
+    const bool morphLed = ((snap_.ledMask & (1ULL << 1)) != 0) || morphLatched_;
+    const bool manualLed = (snap_.ledMask & (1ULL << 2)) != 0;
+    drawHardwareLed(g, { 34, 86 }, morphLed);
+    drawHardwareLed(g, { 34, 153 }, manualLed, true);
     drawPitchStick(g);
     drawModWheel(g);
     drawKeybed(g);
@@ -1427,7 +1497,7 @@ void NordLead1Panel::mouseMove(const juce::MouseEvent& e) {
                 const auto& b = buttons_[size_t(nb)];
                 const auto* hint = "Hardware front-panel button";
                 if (b.hwBit == OpenAmNl1Processor::BTN_SHIFT) hint = "Click to latch Shift. Click the destination list to change wheel routing.";
-                if (b.hwBit == OpenAmNl1Processor::BTN_MOD_WHEEL_DEST) hint = "Click to cycle modulation wheel destinations.";
+                if (b.hwBit == kModWheelDestBtn) hint = "Click to cycle modulation wheel destinations.";
                 onHoverInfo(b.label, "Button", -1, false, false, hint);
             } else if (np) {
                 onHoverInfo("Pitch Stick", juce::String::formatted("%+.0f%%", snap_.pitchStick * 100.0f), -1, false, false, "Wooden Pitch Stick (Shift for fine bend)");
@@ -1511,11 +1581,11 @@ void NordLead1Panel::mouseDown(const juce::MouseEvent& e) {
     for (const auto& b : buttons_) {
         if (!b.bounds.contains(pt)) continue;
 
-        // Latch SHIFT for single-mouse VSTi SHIFT + <button> and SHIFT + knob workflows
+        // Latch SHIFT (bit 7) for single-mouse VSTi SHIFT + <button> and SHIFT + knob workflows
         if (b.hwBit == OpenAmNl1Processor::BTN_SHIFT) {
             if (morphLatched_) {
                 morphLatched_ = false;
-                proc_.uiPressButton(OpenAmNl1Processor::BTN_SPECIAL, false);
+                proc_.uiPressButton(OpenAmNl1Processor::BTN_MORPH_SET, false);
             }
             shiftLatched_ = !shiftLatched_;
             proc_.uiPressButton(OpenAmNl1Processor::BTN_SHIFT, shiftLatched_);
@@ -1523,29 +1593,43 @@ void NordLead1Panel::mouseDown(const juce::MouseEvent& e) {
             return;
         }
 
-        // Latch MORPH (when SHIFT is not latched) so users can hold MORPH while turning knobs
-        if (b.hwBit == OpenAmNl1Processor::BTN_SPECIAL && !shiftLatched_) {
+        // Clicking the Mod Wheel destination legend taps shared bit 7 alone -> firmware cycles destination on release
+        if (b.hwBit == kModWheelDestBtn) {
+            if (morphLatched_) {
+                morphLatched_ = false;
+                proc_.uiPressButton(OpenAmNl1Processor::BTN_MORPH_SET, false);
+            }
+            if (shiftLatched_) {
+                shiftLatched_ = false;
+                proc_.uiPressButton(OpenAmNl1Processor::BTN_SHIFT, false);
+            }
+            proc_.uiTapButton(OpenAmNl1Processor::BTN_SHIFT);
+            refreshSnapshot();
+            return;
+        }
+
+        // Latch MORPH SET (bit 16) when SHIFT is not latched so users can hold MORPH while turning knobs
+        if (b.hwBit == OpenAmNl1Processor::BTN_MORPH_SET && !shiftLatched_) {
             if ((proc_.getUiSnapshot().buttonMask & (1u << OpenAmNl1Processor::BTN_SHIFT)) != 0) {
                 proc_.uiPressButton(OpenAmNl1Processor::BTN_SHIFT, false);
             }
             morphLatched_ = !morphLatched_;
-            proc_.uiPressButton(OpenAmNl1Processor::BTN_SPECIAL, morphLatched_);
+            proc_.uiPressButton(OpenAmNl1Processor::BTN_MORPH_SET, morphLatched_);
             refreshSnapshot();
             return;
         }
 
         if (morphLatched_) {
             morphLatched_ = false;
-            proc_.uiPressButton(OpenAmNl1Processor::BTN_SPECIAL, false);
+            proc_.uiPressButton(OpenAmNl1Processor::BTN_MORPH_SET, false);
         }
 
         if (!shiftLatched_ && (proc_.getUiSnapshot().buttonMask & (1u << OpenAmNl1Processor::BTN_SHIFT)) != 0) {
             proc_.uiPressButton(OpenAmNl1Processor::BTN_SHIFT, false);
         }
 
-        const bool clearMorph = b.hwBit == kClearMorph;
-        proc_.uiTapButton(clearMorph ? int(OpenAmNl1Processor::BTN_SPECIAL) : b.hwBit);
-        if (shiftLatched_ || clearMorph) {
+        proc_.uiTapButton(b.hwBit);
+        if (shiftLatched_) {
             shiftLatched_ = false;
             // Hold SHIFT 20 ms past the 45 ms target tap so firmware debouncing sees the full combo
             proc_.uiTapButton(OpenAmNl1Processor::BTN_SHIFT, 65);
@@ -1636,23 +1720,27 @@ void NordLead1Panel::mouseUp(const juce::MouseEvent&) {
 void NordLead1Panel::mouseDoubleClick(const juce::MouseEvent& e) {
     for (const auto& k : knobs_) {
         if (!k.bounds.expanded(5.0f).contains(e.position)) continue;
+        draggingKnob_ = -1;
         proc_.uiSetKnobAdc(k.adcCh, k.defaultVal);
+        proc_.recordUndoSnapshot(k.paramId);
         repaint();
         return;
     }
     if (modWheelSlotRect().expanded(8.0f, 4.0f).contains(e.position)) {
+        draggingMod_ = false;
         proc_.uiSetModWheel(0.0f);
         refreshSnapshot();
     }
 }
 
 void NordLead1Panel::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) {
-    if (!scrollWheelEnabled_)
+    if (!scrollWheelEnabled_ || draggingKnob_ >= 0)
         return;
     for (const auto& k : knobs_) {
         if (!k.bounds.expanded(5.0f).contains(e.position)) continue;
-        float cur = k.defaultVal;
-        if (auto* p = proc_.apvts().getRawParameterValue(k.paramId)) cur = p->load();
+        float cur = (k.ccEntry != nullptr || k.rawPtr != nullptr)
+            ? MidiCcMapping::valueForEntry(k.ccEntry, k.rawPtr)
+            : k.defaultVal;
         const float step = e.mods.isShiftDown() ? 0.01f : 0.04f;
         proc_.uiSetKnobAdc(k.adcCh, std::clamp(cur + (wheel.deltaY > 0 ? step : -step), 0.0f, 1.0f));
         repaint();
@@ -1668,12 +1756,18 @@ void NordLead1Panel::mouseWheelMove(const juce::MouseEvent& e, const juce::Mouse
 bool NordLead1Panel::keyStateChanged(bool) {
     if (!qwertyEnabled_)
         return false;
+    const auto mods = juce::ModifierKeys::getCurrentModifiersRealtime();
+    const bool blockNew = mods.isCommandDown() || mods.isCtrlDown() || mods.isAltDown();
     bool handled = false;
     for (int i = 0; i < 24; ++i) {
         const bool down = juce::KeyPress::isKeyCurrentlyDown(kQwertyKeys[i]);
-        if (down != qwertyDown_[size_t(i)]) {
-            qwertyDown_[size_t(i)] = down;
-            proc_.uiSetKeybedKey(12 + i, down, 105);
+        if (qwertyDown_[size_t(i)] && !down) {
+            qwertyDown_[size_t(i)] = false;
+            proc_.uiSetKeybedKey(12 + i, false, 0);
+            handled = true;
+        } else if (!qwertyDown_[size_t(i)] && down && !blockNew) {
+            qwertyDown_[size_t(i)] = true;
+            proc_.uiSetKeybedKey(12 + i, true, 105);
             handled = true;
         }
     }
@@ -1705,7 +1799,7 @@ void NordLead1Panel::releaseAllHeldInputs() {
     }
     if (morphLatched_) {
         morphLatched_ = false;
-        proc_.uiPressButton(OpenAmNl1Processor::BTN_SPECIAL, false);
+        proc_.uiPressButton(OpenAmNl1Processor::BTN_MORPH_SET, false);
     }
     if (activeMouseKey_ >= 0) {
         proc_.uiSetKeybedKey(activeMouseKey_, false, 0);

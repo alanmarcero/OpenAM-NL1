@@ -245,9 +245,14 @@ OpenAmNl1Processor::OpenAmNl1Processor()
       board_(std::make_unique<nl1::NordLead1Board>()),
       apvts_(*this, nullptr, "PARAMS", createParameterLayout()),
       midiCc_(apvts_) {
-    for (const auto& spec : kKnobParams) {
+    for (size_t i = 0; i < kNumKnobParams; ++i) {
+        const auto& spec = kKnobParams[i];
         apvts_.addParameterListener(spec.id, this);
+        knobRawPtrs_[i] = apvts_.getRawParameterValue(spec.id);
+        knobCcEntries_[i] = midiCc_.findEntry(knobRawPtrs_[i]);
     }
+    outputTrimRaw_ = apvts_.getRawParameterValue("output_trim");
+    expansion12vRaw_ = apvts_.getRawParameterValue("expansion_12v");
     apvts_.addParameterListener("output_trim", this);
     apvts_.addParameterListener("expansion_12v", this);
 
@@ -273,7 +278,7 @@ OpenAmNl1Processor::OpenAmNl1Processor()
         patchManager_.loadDatabase();
     syncPatchBankManager();
 
-    savedEditBlob_ = captureKnobStateBlob();
+    captureSavedKnobSnapshot();
     undoManager_.reset(savedEditBlob_);
     abSlots_.captureCurrentIntoActive(savedEditBlob_);
 
@@ -328,14 +333,13 @@ void OpenAmNl1Processor::parameterChanged(const juce::String& parameterID, float
 
 void OpenAmNl1Processor::pushAllParametersToBoardLocked() {
     if (!board_) return;
-    for (const auto& spec : kKnobParams) {
-        if (auto* p = apvts_.getRawParameterValue(spec.id)) {
-            const float eff = midiCc_.valueFor(p);
-            board_->setKnobNorm(spec.adcCh, eff);
-        }
+    for (size_t i = 0; i < kNumKnobParams; ++i) {
+        const float eff = MidiCcMapping::valueForEntry(knobCcEntries_[i], knobRawPtrs_[i]);
+        board_->setKnobNorm(kKnobParams[i].adcCh, eff);
     }
-    if (auto* p = apvts_.getRawParameterValue("output_trim")) {
-        outputGainLinear_.store(std::clamp(p->load(), 0.25f, 4.0f), std::memory_order_relaxed);
+    if (outputTrimRaw_ != nullptr) {
+        outputGainLinear_.store(std::clamp(outputTrimRaw_->load(std::memory_order_relaxed), 0.25f, 4.0f),
+                                std::memory_order_relaxed);
     }
     board_->setPitchStick(pitchStickUi_);
     board_->setModWheel(modWheelUi_);
@@ -868,9 +872,9 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
         }
 
         if (msg.isController() && midiCc_.applyCc(msg.getControllerNumber(), msg.getControllerValue())) {
-            for (const auto& spec : kKnobParams) {
-                if (auto* p = apvts_.getRawParameterValue(spec.id))
-                    board_->setKnobNorm(spec.adcCh, midiCc_.valueFor(p));
+            for (size_t i = 0; i < kNumKnobParams; ++i) {
+                board_->setKnobNorm(kKnobParams[i].adcCh,
+                                    MidiCcMapping::valueForEntry(knobCcEntries_[i], knobRawPtrs_[i]));
             }
             lastSession_.markDirty();
             continue;
@@ -1244,7 +1248,7 @@ void OpenAmNl1Processor::uiSelectProgram(int program0to98) {
     activeBundledSlot_.store(-1, std::memory_order_relaxed);
     midiCc_.clearPerformance();
     uiCmdQueue_.push({ HwCmdKind::SelectProgram, p, 0, 0.0f });
-    savedEditBlob_ = captureKnobStateBlob();
+    captureSavedKnobSnapshot();
     updateHostDisplay(ChangeDetails().withProgramChanged(true).withNonParameterStateChanged(true));
     lastSession_.markDirty();
 }
@@ -1467,7 +1471,7 @@ void OpenAmNl1Processor::setStateInformation(const void* data, int sizeInBytes) 
         if (hasRom && bundledSlot >= 0)
             loadBundledPatch(bundledSlot, false);
 
-        savedEditBlob_ = captureKnobStateBlob();
+        captureSavedKnobSnapshot();
     }
     lastSession_.onExternalStateRestored();
 }
@@ -1588,7 +1592,7 @@ bool OpenAmNl1Processor::loadBundledPatch(int slot, bool markDirty) {
 
     activeBundledSlot_.store(slot, std::memory_order_relaxed);
     midiCc_.clearPerformance();
-    savedEditBlob_ = captureKnobStateBlob();
+    captureSavedKnobSnapshot();
     if (!markDirty) return true;
     updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
     return true;
@@ -1621,9 +1625,32 @@ juce::String OpenAmNl1Processor::currentPatchUri() const {
     return "nl1_hw::" + juce::String(currentProgram_.load(std::memory_order_relaxed));
 }
 
+void OpenAmNl1Processor::captureSavedKnobSnapshot() {
+    savedEditBlob_ = captureKnobStateBlob();
+    for (size_t i = 0; i < kNumKnobParams; ++i) {
+        savedKnobVals_[i] = knobRawPtrs_[i] != nullptr
+            ? knobRawPtrs_[i]->load(std::memory_order_relaxed)
+            : kKnobParams[i].defaultVal;
+    }
+    savedOutputTrim_ = outputTrimRaw_ != nullptr ? outputTrimRaw_->load(std::memory_order_relaxed) : 1.85f;
+    savedExpansion12v_ = expansion12vRaw_ != nullptr ? expansion12vRaw_->load(std::memory_order_relaxed) : 1.0f;
+    savedKnobSnapshotValid_ = true;
+}
+
 bool OpenAmNl1Processor::isPatchDirty() noexcept {
-    if (savedEditBlob_.getSize() == 0) return false;
-    return captureKnobStateBlob() != savedEditBlob_;
+    if (!savedKnobSnapshotValid_) return false;
+    for (size_t i = 0; i < kNumKnobParams; ++i) {
+        if (knobRawPtrs_[i] == nullptr) continue;
+        if (std::fabs(knobRawPtrs_[i]->load(std::memory_order_relaxed) - savedKnobVals_[i]) > 1e-5f)
+            return true;
+    }
+    if (outputTrimRaw_ != nullptr
+        && std::fabs(outputTrimRaw_->load(std::memory_order_relaxed) - savedOutputTrim_) > 1e-5f)
+        return true;
+    if (expansion12vRaw_ != nullptr
+        && std::fabs(expansion12vRaw_->load(std::memory_order_relaxed) - savedExpansion12v_) > 1e-5f)
+        return true;
+    return false;
 }
 
 void OpenAmNl1Processor::revertCurrentPatch() {

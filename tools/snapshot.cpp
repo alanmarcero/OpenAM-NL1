@@ -29,11 +29,11 @@ OpenAmNl1Processor::UiSnapshot makeDemoProgram41Snapshot(bool mode4v, float pitc
     s.displayRaw[1] = 0x60;
     s.displayText = "41";
 
-    // Authentic Program 41 LED state captured from real v2.70 EPROM:
+    // Authentic Program 41 LED state verified against real v2.70 EPROM:
     // Slot A (16), Poly (23), Oct 0 (27), Mod Wheel FLT (30),
-    // LFO1 Tri (34) + Dest 1+2 (38), LFO2 Rand (13),
-    // Osc1 Saw (4), Osc2 Saw (7) + KbdTrack (42), Filter LP (44) + KbdTrack (48)
-    const int litLeds[] = { 16, 23, 27, 30, 34, 38, 13, 4, 7, 42, 44, 48 };
+    // LFO1 Tri (3) + Dest 1+2 (6), LFO2 Rand (11+12),
+    // Osc1 Saw (35), Osc2 Saw (39) + KbdTrack (42), Filter LP (44) + KbdTrack (48)
+    const int litLeds[] = { 16, 23, 27, 30, 3, 6, 11, 12, 35, 39, 42, 44, 48 };
     for (int id : litLeds) {
         s.ledMask |= (1ULL << id);
     }
@@ -103,9 +103,10 @@ std::vector<uint8_t> buildShiftComboProbeRom() {
     emit(0x7E00);                             // MOVEQ #0, D7 (observed transition bits -> ledCols_[0])
 
     const uint32_t loopAddr = p;
-    emit(0x1028); emit(0x0002);               // MOVE.B 2(A0), D0 (active-low ~(buttonMask >> 16))
+    emit(0x1028); emit(0x0006);               // MOVE.B 6(A0), D0 (active-low ~(buttonMask & 0xFF))
     emit(0x4600);                             // NOT.B D0
-    emit(0x0200); emit(0x0001);               // ANDI.B #$01, D0  (bit 0 = BTN_SHIFT)
+    emit(0x0200); emit(0x0080);               // ANDI.B #$80, D0  (bit 7 = BTN_SHIFT)
+    emit(0xEE08);                             // LSR.B  #7, D0    (bit 0 = BTN_SHIFT)
     emit(0x1228); emit(0x0004);               // MOVE.B 4(A0), D1 (active-low ~(buttonMask >> 8))
     emit(0x4601);                             // NOT.B D1
     emit(0x0201); emit(0x0004);               // ANDI.B #$04, D1  (bit 2 = BTN_STORE)
@@ -271,15 +272,25 @@ int runUiInteractionChecks() {
     const int expectedW = int(std::lround(nl1ui::NordLead1Panel::kLogicalW * 0.75f));
     check(std::abs(ed->getWidth() - expectedW) <= 2, "scale75 resizes editor width cleanly");
 
-    // 7. Single-mouse SHIFT & MORPH latching, SHIFT + button combos, and focusLost release
+    // 7. Single-mouse SHIFT & MORPH latching, SHIFT + button combos, v2.70 bit/LED regression checks, and focusLost release
+    check(OpenAmNl1Processor::BTN_SHIFT == 7 && OpenAmNl1Processor::BTN_MORPH_SET == 16
+              && OpenAmNl1Processor::BTN_MORPH_CLEAR == 24,
+          "NL1 v2.70 firmware button bits: Shift=7, MorphSet=16, MorphClear=24");
+    check(panel.ledPositionForId(3).x < 200.0f && panel.ledPositionForId(6).x < 200.0f
+              && panel.ledPositionForId(34).x > 250.0f && panel.ledPositionForId(38).x > 300.0f,
+          "NL1 v2.70 LED mapping: LFO1 Wave/Dest (3..9) not swapped with Osc1/Osc2 Wave (34..41)");
+    check(panel.ledPositionForId(32).y < panel.ledPositionForId(31).y,
+          "NL1 v2.70 Mod Wheel Dest LEDs: OSC 2 (32) above FM AMT (31)");
+
     const auto shiftBtn = panel.hwButtonBounds(OpenAmNl1Processor::BTN_SHIFT);
     const auto storeBtn = panel.hwButtonBounds(OpenAmNl1Processor::BTN_STORE);
-    const auto morphBtn = panel.hwButtonBounds(OpenAmNl1Processor::BTN_SPECIAL);
+    const auto morphBtn = panel.hwButtonBounds(OpenAmNl1Processor::BTN_MORPH_SET);
     check(!shiftBtn.isEmpty() && !storeBtn.isEmpty() && !morphBtn.isEmpty(), "SHIFT/STORE/MORPH bounds exist");
 
     const uint32_t shiftBit = 1u << OpenAmNl1Processor::BTN_SHIFT;
     const uint32_t storeBit = 1u << OpenAmNl1Processor::BTN_STORE;
-    const uint32_t morphBit = 1u << OpenAmNl1Processor::BTN_SPECIAL;
+    const uint32_t morphBit = 1u << OpenAmNl1Processor::BTN_MORPH_SET;
+    const uint32_t clearBit = 1u << OpenAmNl1Processor::BTN_MORPH_CLEAR;
 
     auto clickBtn = [&](const juce::Rectangle<float>& r) {
         panel.mouseDown(makeSyntheticMouse(&panel, r.getCentre()));
@@ -294,15 +305,15 @@ int runUiInteractionChecks() {
         }
     };
 
-    const auto destination = panel.hwButtonBounds(OpenAmNl1Processor::BTN_MOD_WHEEL_DEST);
+    const auto destination = panel.hwButtonBounds(nl1ui::NordLead1Panel::kModWheelDestBtn);
     clickBtn(destination);
-    check(proc.getUiSnapshot().buttonMask == (1u << OpenAmNl1Processor::BTN_MOD_WHEEL_DEST),
-          "Wheel legend selects the destination independently of Shift");
+    check(proc.getUiSnapshot().buttonMask == shiftBit,
+          "Wheel legend taps shared bit 7 cleanly without latching Shift");
     pumpAudioBlocks(8);
     clickBtn(panel.hwButtonBounds(nl1ui::NordLead1Panel::kClearMorph));
-    check(proc.getUiSnapshot().buttonMask == (shiftBit | morphBit), "Clear sends Shift + Morph");
+    check(proc.getUiSnapshot().buttonMask == clearBit, "Morph Clear taps dedicated hardware bit 24");
     pumpAudioBlocks(8);
-    check(proc.getUiSnapshot().buttonMask == 0, "Clear releases both modifiers");
+    check(proc.getUiSnapshot().buttonMask == 0, "Morph Clear releases cleanly");
 
     // 7a. SHIFT latches on click and unlatches on second click
     clickBtn(shiftBtn);

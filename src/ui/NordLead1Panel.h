@@ -13,7 +13,8 @@ class NordLead1Panel : public juce::Component, private juce::Timer {
 public:
     static constexpr int kLogicalW = 1520;
     static constexpr int kLogicalH = 512;
-    static constexpr int kClearMorph = -2; // UI shortcut for Shift + Morph
+    static constexpr int kClearMorph = OpenAmNl1Processor::BTN_MORPH_CLEAR; // Hardware bit 24 (v2.70 0x109AD0)
+    static constexpr int kModWheelDestBtn = -3; // Legend click target tapping shared Shift/ModWheelDest bit 7
 
     explicit NordLead1Panel(OpenAmNl1Processor& proc);
     ~NordLead1Panel() override;
@@ -39,6 +40,7 @@ public:
     juce::Rectangle<float> utilButtonBounds(const juce::String& id) const;
     juce::Rectangle<float> hwButtonBounds(int hwBit) const;
     juce::Rectangle<float> keyCenterRect(int key0to48) const;
+    juce::Point<float> ledPositionForId(int logicalId) const;
 
     std::function<void(float)> onScaleRequest;
     std::function<void(const juce::String& name, const juce::String& value, int cc, bool locked, bool learning, const juce::String& desc)> onHoverInfo;
@@ -61,6 +63,8 @@ private:
         juce::Rectangle<float> bounds;
         float defaultVal = 0.5f;
         bool bipolar = false;
+        const std::atomic<float>* rawPtr = nullptr;
+        const MidiCcMapping::Entry* ccEntry = nullptr;
     };
 
     struct ButtonItem {
@@ -83,6 +87,8 @@ private:
     };
 
     void timerCallback() override;
+    void refreshSnapshotIfDirty();
+    uint64_t computeUiHash(const OpenAmNl1Processor::UiSnapshot& s) const noexcept;
     void loadEmbeddedFonts();
     void buildTextures();
     void buildLayout();
@@ -124,10 +130,13 @@ private:
     juce::Typeface::Ptr tfMichroma_;
 
     juce::Image chassisCache_;
+    juce::Image chassisLampBase_;
     juce::Image lampCache_;
     juce::Image stoneGrain_;
     uint64_t lastLeds_ = 0;
     std::array<uint8_t, 2> lastDigits_{};
+    uint64_t lastUiHash_ = 0;
+    bool hasUiHash_ = false;
     juce::Image bloomSrc_;
     juce::Image bloomTmp_;
 
