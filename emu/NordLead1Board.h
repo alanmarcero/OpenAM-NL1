@@ -10,7 +10,7 @@
 
 namespace nl1 {
 
-// Complete Clavia Nord Lead 1 Hardware Motherboard Emulator
+// Complete Lead 1 Hardware Motherboard Emulator
 // - Motorola MC68331 (CPU32) @ 16.777216 MHz (32.768 kHz XTAL x 512)
 // - 512 KB EPROM (27C4001 / 27C040), 256 KB Fast SRAM, 2 KB 24C16 I2C EEPROM
 // - 1x (4-voice stock) or 3x (12-voice expansion) Motorola DSP56002 in SSI daisy chain
@@ -244,7 +244,7 @@ private:
     // 4-point Hermite resampler history (stereo)
     float histL_[4]{};
     float histR_[4]{};
-    // DC blocker to strip Clavia's 0x000555 DAC anti-mute DC bias cleanly
+    // DC blocker to strip the 0x000555 DAC anti-mute DC bias cleanly
     float dcX1L_ = 0.0f, dcY1L_ = 0.0f;
     float dcX1R_ = 0.0f, dcY1R_ = 0.0f;
 

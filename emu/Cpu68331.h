@@ -6,7 +6,7 @@ namespace nl1 {
 
 // Motorola MC68331 (CPU32 / 68000+68020-subset) 32-bit Microcontroller Core
 // Implements the full 68000 user/supervisor ISA plus CPU32 extensions used by
-// the Clavia Nord Lead 1 firmware (scaled indexed addressing, 16-bit/32-bit
+// the Lead 1 firmware (scaled indexed addressing, 16-bit/32-bit
 // displacements, 4-word CPU32 exception stack frames, 7-level interrupt mask).
 class Cpu68331 {
 public:

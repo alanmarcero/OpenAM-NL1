@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -142,8 +143,19 @@ static bool testPitAndSciTiming() {
 }
 
 int main(int argc, char** argv) {
-    std::string romPath = "roms/nord_lead_1_v270.bin";
-    if (argc > 1) romPath = argv[1];
+    std::string romPath = "roms/lead_1_v270.bin";
+    if (argc > 1) {
+        romPath = argv[1];
+    } else if (!std::filesystem::exists(romPath) && std::filesystem::is_directory("roms")) {
+        for (const auto& entry : std::filesystem::directory_iterator("roms")) {
+            if (!entry.is_regular_file()) continue;
+            const auto ext = entry.path().extension().string();
+            if (ext == ".bin" || ext == ".rom") {
+                romPath = entry.path().string();
+                break;
+            }
+        }
+    }
 
     nl1::NordLead1Board board;
     if (!board.loadRomFromFile(romPath)) {
@@ -151,7 +163,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    std::printf("=== OpenAM-NL1 Hardware Verification (Real Nord Lead 1 v2.70 EPROM) ===\n");
+    std::printf("=== OpenAM-NL1 Hardware Verification (Real Lead 1 v2.70 EPROM) ===\n");
     auto t0 = std::chrono::steady_clock::now();
     board.fastBoot();
     auto t1 = std::chrono::steady_clock::now();

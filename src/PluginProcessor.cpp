@@ -213,6 +213,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAmNl1Processor::createPa
     auto grpOsc  = std::make_unique<juce::AudioProcessorParameterGroup>("osc",  "Oscillators", "|");
     auto grpFilt = std::make_unique<juce::AudioProcessorParameterGroup>("filt", "Filter", "|");
     auto grpAmp  = std::make_unique<juce::AudioProcessorParameterGroup>("amp",  "Amplifier", "|");
+    auto grpUni  = std::make_unique<juce::AudioProcessorParameterGroup>("unison", "Analog Unison", "|");
     auto grpHw   = std::make_unique<juce::AudioProcessorParameterGroup>("hw",   "Hardware", "|");
 
     for (const auto& spec : kKnobParams) {
@@ -248,12 +249,35 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAmNl1Processor::createPa
     grpHw->addChild(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID{ "expansion_12v", 1 }, "12-Voice Expansion", true));
 
+    auto detAttrs = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([](float v, int) { return juce::String(v, 1) + " ct"; });
+    auto sprAttrs = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([](float v, int) { return juce::String(juce::roundToInt(v)) + "%"; });
+    grpUni->addChild(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID{ "openam_unison_on", 1 }, "Analog Unison", false));
+    grpUni->addChild(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{ "openam_unison_model", 1 }, "Analog Unison Model",
+        juce::StringArray{ "Classic", "Analog 60%", "Analog Full" }, 1));
+    grpUni->addChild(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID{ "openam_unison_voices", 1 }, "Analog Unison Voices", 2, 12, 4));
+    grpUni->addChild(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ "openam_unison_detune", 1 }, "Analog Unison Detune",
+        juce::NormalisableRange<float>(0.0f, 50.0f, 0.1f), 14.0f, detAttrs));
+    grpUni->addChild(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ "openam_unison_spread", 1 }, "Analog Unison Spread",
+        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 75.0f, sprAttrs));
+    grpUni->addChild(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID{ "openam_unison_body", 1 }, "Analog Unison Body", true));
+    grpUni->addChild(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID{ "openam_unison_vintage", 1 }, "Analog Unison Vintage", true));
+
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
     layout.add(std::move(grpPerf));
     layout.add(std::move(grpLfo));
     layout.add(std::move(grpOsc));
     layout.add(std::move(grpFilt));
     layout.add(std::move(grpAmp));
+    layout.add(std::move(grpUni));
     layout.add(std::move(grpHw));
     return layout;
 }
@@ -275,6 +299,16 @@ OpenAmNl1Processor::OpenAmNl1Processor()
     }
     outputTrimRaw_ = apvts_.getRawParameterValue("output_trim");
     expansion12vRaw_ = apvts_.getRawParameterValue("expansion_12v");
+    unisonOnRaw_ = apvts_.getRawParameterValue("openam_unison_on");
+    unisonModelRaw_ = apvts_.getRawParameterValue("openam_unison_model");
+    unisonVoicesRaw_ = apvts_.getRawParameterValue("openam_unison_voices");
+    unisonDetuneRaw_ = apvts_.getRawParameterValue("openam_unison_detune");
+    unisonSpreadRaw_ = apvts_.getRawParameterValue("openam_unison_spread");
+    unisonBodyRaw_ = apvts_.getRawParameterValue("openam_unison_body");
+    unisonVintageRaw_ = apvts_.getRawParameterValue("openam_unison_vintage");
+    unisonVoicesCc_ = midiCc_.findEntry(unisonVoicesRaw_);
+    unisonDetuneCc_ = midiCc_.findEntry(unisonDetuneRaw_);
+    unisonSpreadCc_ = midiCc_.findEntry(unisonSpreadRaw_);
     apvts_.addParameterListener("output_trim", this);
     apvts_.addParameterListener("expansion_12v", this);
 
@@ -285,6 +319,7 @@ OpenAmNl1Processor::OpenAmNl1Processor()
     if (wrapperType != wrapperType_Standalone)
         extSettings_.qwertyCaptureEnabled = false;
 
+    analogUnison_.prepare(currentSampleRate_);
     safetyLimiter_.prepare(currentSampleRate_);
     postFx_.prepare(currentSampleRate_);
     refreshAudioThreadSettings();
@@ -484,7 +519,7 @@ bool OpenAmNl1Processor::autoDiscoverAndLoadRom(bool loadDefaultPatch, bool boot
     }
 
     if (dlDir.isDirectory()) {
-        for (const auto& f : dlDir.findChildFiles(juce::File::findFiles, false, "*Nord*Lead*1*.*")) {
+        for (const auto& f : dlDir.findChildFiles(juce::File::findFiles, false, "*Lead*1*.*")) {
             if (loadRomFile(f, loadDefaultPatch, bootNow)) return true;
         }
     }
@@ -543,16 +578,16 @@ bool OpenAmNl1Processor::exportEepromDump(const juce::File& file) {
 }
 
 bool OpenAmNl1Processor::exportCurrentSysex(const juce::File& file) {
-    // Wrap 24C16 User EEPROM bank into Clavia Nord Lead 1 SysEx container (F0 33 00 04 ... F7)
+    // Wrap 24C16 User EEPROM bank into Lead 1 SysEx container (F0 33 00 04 ... F7)
     const juce::ScopedLock sl(boardLock_);
     if (!board_) return false;
     const auto& ee = board_->eeprom().data();
     std::vector<uint8_t> syx;
     syx.reserve(ee.size() * 2 + 8);
     syx.push_back(0xF0);
-    syx.push_back(0x33); // Clavia
+    syx.push_back(0x33); // Manufacturer ID
     syx.push_back(0x00); // Channel 1
-    syx.push_back(0x04); // Nord Lead 1 model ID
+    syx.push_back(0x04); // Lead 1 model ID
     syx.push_back(0x01); // Bank dump marker
     for (uint8_t b : ee) {
         syx.push_back(uint8_t(b & 0x0Fu));
@@ -589,6 +624,7 @@ juce::String OpenAmNl1Processor::getRomCrc32Hex() const {
 
 void OpenAmNl1Processor::prepareToPlay(double sampleRate, int) {
     currentSampleRate_ = (sampleRate >= 8000.0) ? sampleRate : 48000.0;
+    analogUnison_.prepare(currentSampleRate_);
     safetyLimiter_.prepare(currentSampleRate_);
     postFx_.prepare(currentSampleRate_);
     refreshAudioThreadSettings();
@@ -607,12 +643,13 @@ void OpenAmNl1Processor::prepareToPlay(double sampleRate, int) {
 }
 
 void OpenAmNl1Processor::releaseResources() {
+    analogUnison_.reset();
     safetyLimiter_.reset();
     postFx_.reset();
 }
 
 void OpenAmNl1Processor::releaseTrackedNotes(int channelOrNegAll) noexcept {
-    // Real Nord Lead 1 OS v2.70 ignores CC 123 (All Notes Off) and CC 120 (All Sound Off)
+    // Real Lead 1 OS v2.70 ignores CC 123 (All Notes Off) and CC 120 (All Sound Off)
     // alone, so explicitly emit Note Off + Sustain Off for every tracked active note.
     const int chStart = (channelOrNegAll >= 0 && channelOrNegAll < 16) ? channelOrNegAll : 0;
     const int chEnd   = (channelOrNegAll >= 0 && channelOrNegAll < 16) ? (channelOrNegAll + 1) : 16;
@@ -661,6 +698,7 @@ void OpenAmNl1Processor::reset() {
         midiOutFramer_.reset();
     }
     boardSwapBusy_.store(false, std::memory_order_release);
+    analogUnison_.reset();
     safetyLimiter_.reset();
     postFx_.reset();
 }
@@ -942,6 +980,7 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
                 const int ch = std::clamp(msg.getChannel() - 1, 0, 15);
                 releaseTrackedNotes(ch);
                 if (msg.isAllSoundOff()) {
+                    analogUnison_.reset();
                     safetyLimiter_.reset();
                     postFx_.reset();
                 }
@@ -955,12 +994,24 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
     if (cursor < numSamples)
         renderSegment(numSamples);
 
-    // Output gain staging + Optional Post-FX Rack (bypassed by default) + Safety Limiter
+    // Output gain staging + Analog Unison Ensemble + Optional Post-FX Rack + Safety Limiter
     const float gain = outputGainLinear_.load(std::memory_order_relaxed);
     for (int i = 0; i < numSamples; ++i) {
         outL[i] *= gain;
         if (outR != outL) outR[i] *= gain;
     }
+
+    suite::AnalogUnisonEnsemble::Params uniP;
+    uniP.enabled = unisonOnRaw_ != nullptr && unisonOnRaw_->load(std::memory_order_relaxed) >= 0.5f;
+    uniP.model = unisonModelRaw_ != nullptr
+        ? std::clamp(int(std::lround(unisonModelRaw_->load(std::memory_order_relaxed))), 0, 2)
+        : 1;
+    uniP.voices = std::clamp(int(std::lround(MidiCcMapping::valueForEntry(unisonVoicesCc_, unisonVoicesRaw_))), 2, 12);
+    uniP.detuneCents = std::clamp(MidiCcMapping::valueForEntry(unisonDetuneCc_, unisonDetuneRaw_), 0.0f, 50.0f);
+    uniP.spread = std::clamp(MidiCcMapping::valueForEntry(unisonSpreadCc_, unisonSpreadRaw_) * 0.01f, 0.0f, 1.0f);
+    uniP.body = (unisonBodyRaw_ == nullptr || unisonBodyRaw_->load(std::memory_order_relaxed) >= 0.5f) ? 1.0f : 0.0f;
+    uniP.vintage = (unisonVintageRaw_ == nullptr || unisonVintageRaw_->load(std::memory_order_relaxed) >= 0.5f) ? 1.0f : 0.0f;
+    analogUnison_.process(outL, outR, numSamples, uniP);
 
     postFx_.process(outL, outR, numSamples, rtSettingsAudio_.postFx, bpmForFx);
     safetyLimiter_.process(outL, outR, numSamples);
@@ -1700,7 +1751,8 @@ void OpenAmNl1Processor::mutateCurrentPatch(float amount01, uint32_t seed) {
         apvts_, amount01,
         [this](const juce::String& pid) { return midiCc_.isLocked(pid); },
         [](const juce::String& pid) {
-            return pid == "master_level" || pid == "output_trim" || pid == "expansion_12v";
+            return pid == "master_level" || pid == "output_trim" || pid == "expansion_12v"
+                || pid.startsWith("openam_unison_");
         },
         seed);
     recordUndoSnapshot("mutate");

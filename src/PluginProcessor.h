@@ -3,6 +3,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "NordLead1Board.h"
 #include "suite/AbSlots.h"
+#include "suite/AnalogUnisonEnsemble.h"
 #include "suite/ExtendedSettings.h"
 #include "suite/LastSessionState.h"
 #include "suite/LockFreeQueue.h"
@@ -28,7 +29,7 @@ class OpenAmNl1Processor : public juce::AudioProcessor,
 public:
     static constexpr int kScopeSize = 256;
 
-    // Exact Nord Lead 1 Hardware Button Bit Indices (verified from v2.70 EPROM)
+    // Exact Lead 1 Hardware Button Bit Indices (verified from v2.70 EPROM)
     enum HardwareButton : int {
         BTN_SLOT_A         = 0,
         BTN_SLOT_B         = 1,
@@ -254,6 +255,16 @@ private:
     std::array<float, kNumKnobParams> savedKnobVals_{};
     const std::atomic<float>* outputTrimRaw_ = nullptr;
     const std::atomic<float>* expansion12vRaw_ = nullptr;
+    const std::atomic<float>* unisonOnRaw_ = nullptr;
+    const std::atomic<float>* unisonModelRaw_ = nullptr;
+    const std::atomic<float>* unisonVoicesRaw_ = nullptr;
+    const std::atomic<float>* unisonDetuneRaw_ = nullptr;
+    const std::atomic<float>* unisonSpreadRaw_ = nullptr;
+    const std::atomic<float>* unisonBodyRaw_ = nullptr;
+    const std::atomic<float>* unisonVintageRaw_ = nullptr;
+    const MidiCcMapping::Entry* unisonVoicesCc_ = nullptr;
+    const MidiCcMapping::Entry* unisonDetuneCc_ = nullptr;
+    const MidiCcMapping::Entry* unisonSpreadCc_ = nullptr;
     float savedOutputTrim_ = 1.85f;
     float savedExpansion12v_ = 1.0f;
     bool savedKnobSnapshotValid_ = false;
@@ -317,6 +328,7 @@ private:
     suite::TripleBuffer<suite::RtSettings> rtSettingsBuf_;
     suite::RtSettings rtSettingsAudio_{};
     suite::MtsEspClient mtsClient_;
+    suite::AnalogUnisonEnsemble analogUnison_;
     suite::SafetyLimiter safetyLimiter_;
     suite::PostFxRack postFx_;
     suite::PatchBankManager patchManager_{ "OpenAM-NL1" };

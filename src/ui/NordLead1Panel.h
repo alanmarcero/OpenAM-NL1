@@ -15,6 +15,8 @@ public:
     static constexpr int kLogicalH = 512;
     static constexpr int kClearMorph = OpenAmNl1Processor::BTN_MORPH_CLEAR; // Hardware bit 24 (v2.70 0x109AD0)
     static constexpr int kModWheelDestBtn = -3; // Legend click target tapping shared Shift/ModWheelDest bit 7
+    static constexpr int kUnisonOnBtn = -10;
+    static constexpr int kUnisonModelBtn = -11;
 
     explicit NordLead1Panel(OpenAmNl1Processor& proc);
     ~NordLead1Panel() override;
@@ -65,6 +67,7 @@ private:
         bool bipolar = false;
         const std::atomic<float>* rawPtr = nullptr;
         const MidiCcMapping::Entry* ccEntry = nullptr;
+        juce::RangedAudioParameter* param = nullptr;
     };
 
     struct ButtonItem {
@@ -99,7 +102,7 @@ private:
     void draw7SegDigit(juce::Graphics& g, juce::Rectangle<float> r, uint8_t mask, bool emissive = false) const;
     void drawHardwareLed(juce::Graphics& g, juce::Point<float> center, bool lit, bool green = false) const;
     void drawGlyph(juce::Graphics& g, GlyphKind kind, juce::Rectangle<float> r) const;
-    void drawNordKnob(juce::Graphics& g, const KnobItem& k, float value, bool hovered, bool active) const;
+    void drawPanelKnob(juce::Graphics& g, const KnobItem& k, float value, bool hovered, bool active) const;
     void drawTactileButton(juce::Graphics& g, const ButtonItem& b, bool down, bool hovered, bool latched) const;
     void drawPitchStick(juce::Graphics& g) const;
     void drawModWheel(juce::Graphics& g) const;
@@ -115,6 +118,9 @@ private:
     void modWheelGrooveBounds(float& outTopY, float& outBottomY) const;
     float modWheelFromY(float y) const;
     float pitchStickFromX(float x) const;
+    float knobNormValue(const KnobItem& k) const noexcept;
+    void setKnobNormFromUi(const KnobItem& k, float norm01);
+    void showUnisonModelMenu();
     juce::String formatKnobValue(const KnobItem& k, float v) const;
     int hitTestKeybed(juce::Point<float> pt, uint8_t& outVel) const;
     void showKnobContextMenu(int knobIndex);

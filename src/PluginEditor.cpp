@@ -22,7 +22,7 @@ OpenAmNl1Editor::OpenAmNl1Editor(OpenAmNl1Processor& proc)
     : AudioProcessorEditor(&proc), proc_(proc), panel_(proc) {
     setLookAndFeel(&look_);
     setTitle("OpenAM-NL1 Hardware Synthesizer");
-    setDescription("Hardware-level Clavia Nord Lead 1 emulator with MC68331 CPU and Motorola DSP56002 voices");
+    setDescription("Hardware-level Lead 1 synthesizer emulator with MC68331 CPU and Motorola DSP56002 voices");
 
     const auto initExt = proc_.getExtendedSettings();
     hoverBarEnabled_ = initExt.hoverBarEnabled;
@@ -360,14 +360,14 @@ void OpenAmNl1Editor::openExtendedSettingsOverlay() {
     const auto snap = proc_.getUiSnapshot();
     suite::HardwareRomInfo hwInfo;
     hwInfo.isHardwareEmulator = true;
-    hwInfo.expectedFiles = "Nord Lead 1 v2.70 512 KB EPROM (.bin / .rom / .zip)";
+    hwInfo.expectedFiles = "Lead 1 v2.70 512 KB EPROM (.bin / .rom / .zip)";
     hwInfo.loadedPath = proc_.getRomPath();
     hwInfo.firmwareRevision = snap.romLoaded ? snap.romLabel : "No ROM loaded";
     hwInfo.crc32Hex = snap.romCrc32.isEmpty() ? "(n/a)" : snap.romCrc32;
     hwInfo.sha256 = snap.romSha256.isEmpty() ? "(n/a)" : snap.romSha256;
     hwInfo.dspTelemetry = juce::String(snap.detectedVoices) + " voices | DSP ops: " + juce::String(snap.dspInstructions);
     hwInfo.onBrowseRom = [this]() {
-        fileChooser_ = std::make_unique<juce::FileChooser>("Select Nord Lead 1 EPROM",
+        fileChooser_ = std::make_unique<juce::FileChooser>("Select Lead 1 EPROM",
             juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.bin;*.rom;*.zip");
         juce::Component::SafePointer<OpenAmNl1Editor> safe(this);
         fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,

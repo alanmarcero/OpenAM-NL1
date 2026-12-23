@@ -166,28 +166,18 @@ inline juce::Font makeFont(const juce::Typeface::Ptr& tf, float sizePx) {
     return juce::Font(juce::FontOptions(sizePx, juce::Font::bold));
 }
 
-void drawWordmark(juce::Graphics& g) {
-    static const char* kPaths[] = {
-        "M134.714 28.8761H154.335V33.4338H134.714V28.8761Z",
-        "M57.312 17.3249H62.1543V46.0426H57.312V17.3249Z",
-        "M61.2632 20.8522C64.2964 18.3277 66.7992 17.3998 70.7437 17.3248C75.0012 17.2497 77.7896 18.2595 81.0132 21.0501L78.6465 25.3076C76.6878 22.633 74.3483 21.4731 71.043 21.5413C66.2075 21.6437 62.0657 25.3963 62.0657 30.1246L61.27 20.8454L61.2632 20.8522Z",
-        "M99.1787 11H103.919V46.0426H99.1787V11Z",
-        "M118.8 11H123.54V46.0426H118.8V11Z",
-        "M178.764 31.0595H183.109V46.0427H178.764V31.0595Z",
-        "M207.756 11H212V46.0426H207.756V11Z",
-        "M4.8423 32.2467V46.0427H0V17.325H4.83549L4.80829 21.4938C7.6443 18.4849 10.6775 17.2772 15.0098 17.325C22.0556 17.4 27.5644 22.1079 28.7681 29.0741V46.0427H24.3883V30.7593C23.783 25.6762 19.716 22.0533 14.6153 22.0396C8.92288 22.026 4.98512 26.1334 4.78789 32.8676L4.83549 32.2399L4.8423 32.2467Z",
-        "M33.1818 31.5984C33.1818 26.1537 37.582 21.7393 43.0092 21.7393C48.4364 21.7393 52.8366 26.1537 52.8366 31.5984C52.8366 37.0431 48.4364 41.4576 43.0092 41.4576C37.582 41.4576 33.1818 37.0431 33.1818 31.5984ZM28.7407 31.5984C28.7407 23.6906 35.1268 17.2839 43.0092 17.2839C50.8915 17.2839 57.2776 23.6906 57.2776 31.5984C57.2776 39.5062 50.8915 45.913 43.0092 45.913C35.1268 45.913 28.7407 39.5062 28.7407 31.5984Z",
-        "M79.2384 31.6394C79.2384 26.1947 83.6386 21.7802 89.0658 21.7802C94.493 21.7802 98.8932 26.1947 98.8932 31.6394C98.8932 37.0841 94.493 41.4985 89.0658 41.4985C83.6386 41.4985 79.2384 37.0841 79.2384 31.6394ZM74.7974 31.6394C74.7974 23.7316 81.1835 17.3249 89.0658 17.3249C96.9481 17.3249 103.334 23.7316 103.334 31.6394C103.334 39.5472 96.9481 45.9539 89.0658 45.9539C81.1835 45.9539 74.7974 39.5472 74.7974 31.6394Z",
-        "M187.85 31.7282C187.85 26.2835 192.25 21.8691 197.677 21.8691C203.104 21.8691 207.505 26.2835 207.505 31.7282C207.505 37.1729 203.104 41.5874 197.677 41.5874C192.25 41.5874 187.85 37.1729 187.85 31.7282ZM183.409 31.7282C183.409 23.8204 189.795 17.4137 197.677 17.4137C205.559 17.4137 211.946 23.8204 211.946 31.7282C211.946 39.636 205.559 46.0428 197.677 46.0428C189.795 46.0428 183.409 39.636 183.409 31.7282Z",
-        "M159.116 31.6394C159.116 26.1947 163.516 21.7802 168.943 21.7802C174.37 21.7802 178.771 26.1947 178.771 31.6394C178.771 37.0841 174.37 41.4985 168.943 41.4985C163.516 41.4985 159.116 37.0841 159.116 31.6394ZM154.75 31.6394C154.75 23.7316 161.136 17.3249 169.018 17.3249C176.9 17.3249 183.286 23.7316 183.286 31.6394C183.286 39.5472 176.9 45.9539 169.018 45.9539C161.136 45.9539 154.75 39.5472 154.75 31.6394Z",
-        "M148.758 36.6747C147.044 39.5608 143.902 41.4985 140.311 41.4985C134.884 41.4985 130.484 37.0841 130.484 31.6394C130.484 26.1947 134.884 21.7802 140.311 21.7802C145.738 21.7802 150.138 26.1947 150.138 31.6394H154.579C154.579 23.7316 148.193 17.3249 140.311 17.3249C132.429 17.3249 126.042 23.7316 126.042 31.6394C126.042 39.5472 132.429 45.9539 140.311 45.9539C146.411 45.9539 151.614 42.1126 153.654 36.7088L148.758 36.6747Z",
-    };
-    const auto position = juce::AffineTransform::translation(0, -11).scaled(202.0f / 212.0f).translated(1275, 169);
-    for (const char* d : kPaths) {
-        auto path = juce::Drawable::parseSVGPath(d);
-        path.setUsingNonZeroWinding(false);
-        g.fillPath(path, position);
-    }
+void drawWordmark(juce::Graphics& g, const juce::Typeface::Ptr& tfMichroma) {
+    auto badge = makeFont(tfMichroma, 9.5f);
+    badge.setExtraKerningFactor(0.46f);
+    g.setFont(badge);
+    g.drawText("OPENAM", juce::Rectangle<float>(1275.0f, 154.0f, 204.0f, 12.0f),
+               juce::Justification::centred, false);
+
+    auto model = makeFont(tfMichroma, 24.0f);
+    model.setExtraKerningFactor(0.16f);
+    g.setFont(model);
+    g.drawText("LEAD 1", juce::Rectangle<float>(1275.0f, 168.0f, 204.0f, 30.0f),
+               juce::Justification::centred, false);
 }
 
 } // namespace
@@ -270,6 +260,14 @@ void NordLead1Panel::buildTextures() {
         g.fillPath(plate);
         g.setColour(juce::Colour(0x29ffffff));
         g.strokePath(plate, juce::PathStrokeType(0.7f));
+
+        const juce::Rectangle<float> unisonPlate(708.0f, 16.0f, 248.0f, 102.0f);
+        juce::ColourGradient uniInk(pal::navy, 708.0f, 16.0f, juce::Colour(0xff19192e), 956.0f, 118.0f, false);
+        uniInk.addColour(0.55, juce::Colour(0xff29273f));
+        g.setGradientFill(uniInk);
+        g.fillRoundedRectangle(unisonPlate, 5.0f);
+        g.setColour(juce::Colour(0x29ffffff));
+        g.drawRoundedRectangle(unisonPlate, 5.0f, 0.7f);
 
         const auto well = keybedRect_.expanded(4, 10);
         g.setColour(juce::Colour(0xff110e10));
@@ -539,6 +537,17 @@ void NordLead1Panel::buildLayout() {
     lamp(31, 219, 292, "FM AMT");
     lamp(30, 219, 302, "FILTER");
 
+    button(kUnisonOnBtn, "Analog Unison", 726, 48, 48, 17);
+    button(kUnisonModelBtn, "Analog Unison Model", 726, 84, 48, 17);
+    auto unisonKnob = [&](const char* pid, const char* label, float x, float y, float defNorm) {
+        auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(proc_.apvts().getParameter(pid));
+        const auto* raw = proc_.apvts().getRawParameterValue(pid);
+        knobs_.push_back({ -1, pid, label, { x - 11, y - 11, 22, 22 }, defNorm, false, raw, proc_.midiCc().findEntry(raw), ranged });
+    };
+    unisonKnob("openam_unison_voices", "Voices", 810, 62, 0.20f);
+    unisonKnob("openam_unison_detune", "Detune", 864, 62, 0.28f);
+    unisonKnob("openam_unison_spread", "Spread", 918, 62, 0.75f);
+
     keybedRect_ = { 273, 230, 1203, 240 };
     lastKnobVals_.assign(knobs_.size(), -1.0f);
 }
@@ -567,6 +576,74 @@ float NordLead1Panel::modWheelFromY(float y) const {
 float NordLead1Panel::pitchStickFromX(float x) const {
     const auto trough = pitchTroughRect();
     return std::clamp((x - trough.getCentreX()) / kPitchTravelPx, -1.0f, 1.0f);
+}
+
+float NordLead1Panel::knobNormValue(const KnobItem& k) const noexcept {
+    if (k.ccEntry == nullptr && k.rawPtr == nullptr)
+        return k.defaultVal;
+    const float plain = MidiCcMapping::valueForEntry(k.ccEntry, k.rawPtr);
+    if (k.adcCh < 0 && k.param != nullptr)
+        return std::clamp(k.param->convertTo0to1(plain), 0.0f, 1.0f);
+    return std::clamp(plain, 0.0f, 1.0f);
+}
+
+void NordLead1Panel::setKnobNormFromUi(const KnobItem& k, float norm01) {
+    const float clamped = std::clamp(norm01, 0.0f, 1.0f);
+    if (k.adcCh >= 0) {
+        proc_.uiSetKnobAdc(k.adcCh, clamped);
+        return;
+    }
+    if (k.param != nullptr) {
+        k.param->beginChangeGesture();
+        k.param->setValueNotifyingHost(clamped);
+        k.param->endChangeGesture();
+    }
+}
+
+void NordLead1Panel::showUnisonModelMenu() {
+    auto* modelP = dynamic_cast<juce::RangedAudioParameter*>(proc_.apvts().getParameter("openam_unison_model"));
+    auto* bodyP = dynamic_cast<juce::RangedAudioParameter*>(proc_.apvts().getParameter("openam_unison_body"));
+    auto* vintP = dynamic_cast<juce::RangedAudioParameter*>(proc_.apvts().getParameter("openam_unison_vintage"));
+    if (modelP == nullptr)
+        return;
+
+    const int curModel = std::clamp(int(std::lround(proc_.apvts().getRawParameterValue("openam_unison_model")->load())), 0, 2);
+    const bool bodyOn = bodyP == nullptr || proc_.apvts().getRawParameterValue("openam_unison_body")->load() >= 0.5f;
+    const bool vintOn = vintP == nullptr || proc_.apvts().getRawParameterValue("openam_unison_vintage")->load() >= 0.5f;
+
+    juce::PopupMenu menu;
+    menu.addSectionHeader("Unison Circuit Model");
+    menu.addItem(1, "Classic Digital", true, curModel == 0);
+    menu.addItem(2, "Analog Ensemble (60% Detune)", true, curModel == 1);
+    menu.addItem(3, "Analog Ensemble (Full Detune)", true, curModel == 2);
+    menu.addSeparator();
+    menu.addSectionHeader("Analog Character");
+    menu.addItem(4, "Center Body Anchor (ZDF Low Split)", curModel > 0 && bodyP != nullptr, bodyOn);
+    menu.addItem(5, "Vintage Card Drift & Trim", curModel > 0 && vintP != nullptr, vintOn);
+
+    juce::Component::SafePointer<NordLead1Panel> safeThis(this);
+    menu.showMenuAsync(juce::PopupMenu::Options().withParentComponent(getTopLevelComponent()),
+        [safeThis, modelP, bodyP, vintP, bodyOn, vintOn](int choice) {
+            if (safeThis == nullptr || choice <= 0)
+                return;
+            if (choice >= 1 && choice <= 3) {
+                modelP->beginChangeGesture();
+                modelP->setValueNotifyingHost(modelP->convertTo0to1(float(choice - 1)));
+                modelP->endChangeGesture();
+                safeThis->proc_.recordUndoSnapshot("openam_unison_model");
+            } else if (choice == 4 && bodyP != nullptr) {
+                bodyP->beginChangeGesture();
+                bodyP->setValueNotifyingHost(bodyOn ? 0.0f : 1.0f);
+                bodyP->endChangeGesture();
+                safeThis->proc_.recordUndoSnapshot("openam_unison_body");
+            } else if (choice == 5 && vintP != nullptr) {
+                vintP->beginChangeGesture();
+                vintP->setValueNotifyingHost(vintOn ? 0.0f : 1.0f);
+                vintP->endChangeGesture();
+                safeThis->proc_.recordUndoSnapshot("openam_unison_vintage");
+            }
+            safeThis->repaint(706, 14, 254, 108);
+        });
 }
 
 juce::Rectangle<float> NordLead1Panel::utilButtonBounds(const juce::String& id) const {
@@ -630,8 +707,12 @@ uint64_t NordLead1Panel::computeUiHash(const OpenAmNl1Processor::UiSnapshot& s) 
     h = mix(h, uint64_t(std::lround(s.pitchStick * 1000.0f) + 2000));
     h = mix(h, uint64_t(std::lround(s.modWheel * 1000.0f)));
     h = mix(h, uint64_t(proc_.midiCc().revision()));
+    if (const auto* p = proc_.apvts().getRawParameterValue("openam_unison_on"))
+        h = mix(h, uint64_t(p->load() >= 0.5f ? 1 : 0));
+    if (const auto* p = proc_.apvts().getRawParameterValue("openam_unison_model"))
+        h = mix(h, uint64_t(std::lround(p->load())));
     for (const auto& k : knobs_) {
-        const float v = MidiCcMapping::valueForEntry(k.ccEntry, k.rawPtr);
+        const float v = knobNormValue(k);
         h = mix(h, uint64_t(std::lround(v * 1000.0f)));
     }
     return h;
@@ -689,13 +770,14 @@ void NordLead1Panel::refreshSnapshotIfDirty() {
         lastUiHash_ = h;
         hasUiHash_ = true;
         for (size_t i = 0; i < knobs_.size(); ++i)
-            lastKnobVals_[i] = MidiCcMapping::valueForEntry(knobs_[i].ccEntry, knobs_[i].rawPtr);
+            lastKnobVals_[i] = knobNormValue(knobs_[i]);
         repaint();
         return;
     }
 
     const auto prev = snap_;
     juce::RectangleList<int> dirty;
+    dirty.add(juce::Rectangle<int>(706, 14, 254, 108));
 
     const uint64_t ledDiff = prev.ledMask ^ next.ledMask;
     if (ledDiff != 0) {
@@ -750,7 +832,7 @@ void NordLead1Panel::refreshSnapshotIfDirty() {
         dirty.add(scopeRect_.getUnion(meterRect_).expanded(3.0f).getSmallestIntegerContainer());
 
     for (size_t i = 0; i < knobs_.size(); ++i) {
-        const float v = MidiCcMapping::valueForEntry(knobs_[i].ccEntry, knobs_[i].rawPtr);
+        const float v = knobNormValue(knobs_[i]);
         if (std::fabs(v - lastKnobVals_[i]) > 0.0005f) {
             lastKnobVals_[i] = v;
             dirty.add(knobs_[i].bounds.expanded(12.0f).getSmallestIntegerContainer());
@@ -787,7 +869,7 @@ void NordLead1Panel::refreshSnapshot() {
         lastUiHash_ = computeUiHash(snap_);
         hasUiHash_ = true;
         for (size_t i = 0; i < knobs_.size(); ++i)
-            lastKnobVals_[i] = MidiCcMapping::valueForEntry(knobs_[i].ccEntry, knobs_[i].rawPtr);
+            lastKnobVals_[i] = knobNormValue(knobs_[i]);
         repaint();
         return;
     }
@@ -940,8 +1022,11 @@ void NordLead1Panel::drawSilkscreen(juce::Graphics& g) const {
     module(261, 157, 146, 50, nullptr);
     module(418, 29, 266, 55, "AMPLIFIER");
     module(418, 97, 266, 110, "FILTER");
+    module(716, 29, 232, 81, "ANALOG UNISON");
 
     g.setColour(pal::red);
+    g.fillRect(724, 46, 52, 21);
+    g.fillRect(724, 82, 52, 21);
     g.fillRect(424, 172, 34, 35);
     g.fillRect(589, 185, 34, 16);
     g.fillRect(31, 201, 123, 19);
@@ -956,6 +1041,7 @@ void NordLead1Panel::drawSilkscreen(juce::Graphics& g) const {
 
     heading("MASTER", 25, 27, 42);
     heading("LEVEL", 25, 35, 42);
+    text("UNISON", 756, 40, 42, 8);
     text("Velocity / morph", 46, 76, 46, 8);
     text("ACTIVE", 50, 86, 24, 8);
     text("SET", 46, 95, 30, 8);
@@ -1034,7 +1120,7 @@ void NordLead1Panel::drawSilkscreen(juce::Graphics& g) const {
     g.setColour(pal::silk);
     auto caption = makeFont(tfMichroma_, 7.7f);
     caption.setExtraKerningFactor(0.52f);
-    const juce::String legend = "POLYPHONIC LEAD SYNTHESIZER MADE IN SWEDEN BY CLAVIA";
+    const juce::String legend = "POLYPHONIC LEAD SYNTHESIZER - OPENAM";
     fit(caption, legend, 423);
     g.drawText(legend, 260, 209, 425, 10,
                juce::Justification::centred, false);
@@ -1055,7 +1141,7 @@ void NordLead1Panel::drawSilkscreen(juce::Graphics& g) const {
     text("4", 243, 109, 6, 7);
 
     g.setColour(pal::logoInk);
-    drawWordmark(g);
+    drawWordmark(g, tfMichroma_);
     auto sub = makeFont(tfMichroma_, 13.0f);
     sub.setExtraKerningFactor(0.62f);
     fit(sub, "virtual analog", 202);
@@ -1218,7 +1304,7 @@ void NordLead1Panel::drawGlyph(juce::Graphics& g, GlyphKind kind, juce::Rectangl
             p.lineTo(x + w, my);
             break;
         case GlyphKind::WaveSaw:
-            // Clean textbook two-tooth Clavia sawtooth icon
+            // Clean textbook two-tooth sawtooth icon
             p.startNewSubPath(x, y + h - 1.0f);
             p.lineTo(x + w * 0.48f, y + 1.0f);
             p.lineTo(x + w * 0.48f, y + h - 1.0f);
@@ -1250,7 +1336,7 @@ void NordLead1Panel::drawGlyph(juce::Graphics& g, GlyphKind kind, juce::Rectangl
     g.strokePath(p, juce::PathStrokeType(1.0f));
 }
 
-void NordLead1Panel::drawNordKnob(juce::Graphics& g, const KnobItem& k, float value, bool hovered, bool active) const {
+void NordLead1Panel::drawPanelKnob(juce::Graphics& g, const KnobItem& k, float value, bool hovered, bool active) const {
     const auto r = k.bounds;
     const auto face = r.reduced(1.1f).translated(-0.5f, -1.7f);
     const auto c = face.getCentre();
@@ -1465,6 +1551,12 @@ void NordLead1Panel::drawKeybed(juce::Graphics& g, uint64_t notesLo, uint64_t no
 }
 
 juce::String NordLead1Panel::formatKnobValue(const KnobItem& k, float v) const {
+    if (k.paramId == "openam_unison_voices")
+        return juce::String(std::clamp(int(std::lround(2.0f + v * 10.0f)), 2, 12)) + " voices";
+    if (k.paramId == "openam_unison_detune")
+        return juce::String(v * 50.0f, 1) + " ct";
+    if (k.paramId == "openam_unison_spread")
+        return juce::String(int(std::lround(v * 100.0f))) + "%";
     if (k.adcCh == nl1::NordLead1Board::ADC_OSC2_SEMI) {
         const int st = int(std::lround((v - 0.5f) * 48.0f));
         return (st > 0 ? "+" : "") + juce::String(st) + " st";
@@ -1509,9 +1601,7 @@ juce::Rectangle<int> NordLead1Panel::currentHudBounds() const {
         const int idx = (draggingKnob_ >= 0) ? draggingKnob_ : hoverKnob_;
         if (idx < 0 || idx >= int(knobs_.size())) return {};
         const auto& k = knobs_[size_t(idx)];
-        float v = k.defaultVal;
-        if (k.ccEntry != nullptr || k.rawPtr != nullptr)
-            v = MidiCcMapping::valueForEntry(k.ccEntry, k.rawPtr);
+        const float v = knobNormValue(k);
         txt = k.label + " : " + formatKnobValue(k, v);
         anchorX = k.bounds.getCentreX();
         anchorY = std::max(6.0f, k.bounds.getY() - 32.0f);
@@ -1550,9 +1640,7 @@ void NordLead1Panel::drawFloatingHud(juce::Graphics& g) const {
             return;
         }
         const auto& k = knobs_[size_t(idx)];
-        float v = k.defaultVal;
-        if (k.ccEntry != nullptr || k.rawPtr != nullptr)
-            v = MidiCcMapping::valueForEntry(k.ccEntry, k.rawPtr);
+        const float v = knobNormValue(k);
         txt = k.label + " : " + formatKnobValue(k, v);
         anchorX = k.bounds.getCentreX();
         anchorY = std::max(6.0f, k.bounds.getY() - 32.0f);
@@ -1716,22 +1804,40 @@ void NordLead1Panel::paint(juce::Graphics& g) {
                     lampClip.getWidth() * kTexScale, lampClip.getHeight() * kTexScale);
     }
 
+    const bool unisonOn = proc_.apvts().getRawParameterValue("openam_unison_on") != nullptr
+                       && proc_.apvts().getRawParameterValue("openam_unison_on")->load() >= 0.5f;
+    const int unisonModel = proc_.apvts().getRawParameterValue("openam_unison_model") != nullptr
+                          ? std::clamp(int(std::lround(proc_.apvts().getRawParameterValue("openam_unison_model")->load())), 0, 2)
+                          : 1;
+
     for (int i = 0; i < int(knobs_.size()); ++i) {
         const auto& k = knobs_[size_t(i)];
         if (!k.bounds.expanded(12.0f).intersects(clipF)) continue;
-        const float v = (k.ccEntry != nullptr || k.rawPtr != nullptr)
-            ? MidiCcMapping::valueForEntry(k.ccEntry, k.rawPtr)
-            : k.defaultVal;
-        drawNordKnob(g, k, v, i == hoverKnob_, i == draggingKnob_);
+        drawPanelKnob(g, k, knobNormValue(k), i == hoverKnob_, i == draggingKnob_);
     }
     for (int i = 0; i < int(buttons_.size()); ++i) {
         const auto& b = buttons_[size_t(i)];
         if (!b.bounds.expanded(4.0f).intersects(clipF)) continue;
         const bool latched = (b.hwBit == OpenAmNl1Processor::BTN_SHIFT && shiftLatched_)
-                          || (b.hwBit == OpenAmNl1Processor::BTN_MORPH_SET && morphLatched_);
+                          || (b.hwBit == OpenAmNl1Processor::BTN_MORPH_SET && morphLatched_)
+                          || (b.hwBit == kUnisonOnBtn && unisonOn)
+                          || (b.hwBit == kUnisonModelBtn && unisonModel > 0);
         const int bit = (b.hwBit == kModWheelDestBtn) ? int(OpenAmNl1Processor::BTN_SHIFT) : b.hwBit;
         const bool down = (bit >= 0 && bit < 32) ? ((snap_.buttonMask & (1u << bit)) != 0) : false;
         drawTactileButton(g, b, down || latched, i == hoverBtn_, latched);
+    }
+
+    if (clipF.intersects(juce::Rectangle<float>(708.0f, 16.0f, 248.0f, 102.0f))) {
+        drawHardwareLed(g, { 731.0f, 40.0f }, unisonOn);
+        drawHardwareLed(g, { 731.0f, 76.0f }, unisonModel > 0, unisonModel == 2);
+        const char* modelTxt = (unisonModel == 0) ? "CLASSIC" : (unisonModel == 1 ? "ANALOG" : "ANA FULL");
+        g.setFont(makeFont(tfCondBold_, 7.8f));
+        g.setColour(pal::silk);
+        g.drawText(modelTxt, juce::Rectangle<float>(737.0f, 71.0f, 34.0f, 10.0f),
+                   juce::Justification::centredLeft, false);
+        juce::Path caret;
+        caret.addTriangle(771.0f, 74.5f, 775.5f, 74.5f, 773.25f, 78.0f);
+        g.fillPath(caret);
     }
 
     if (clipF.intersects(juce::Rectangle<float>(18.0f, 70.0f, 32.0f, 32.0f))) {
@@ -1836,8 +1942,7 @@ void NordLead1Panel::mouseMove(const juce::MouseEvent& e) {
         if (onHoverInfo) {
             if (nk >= 0) {
                 const auto& k = knobs_[size_t(nk)];
-                float cur = k.defaultVal;
-                if (auto* p = proc_.apvts().getRawParameterValue(k.paramId)) cur = proc_.midiCc().valueFor(p);
+                const float cur = knobNormValue(k);
                 onHoverInfo(k.label, formatKnobValue(k, cur), proc_.midiCc().assignment(k.paramId),
                             proc_.midiCc().isLocked(k.paramId), proc_.midiCc().isLearning(k.paramId),
                             "Right-click or Alt-click for Lock Param, MIDI Learn, Value, Reset, or Enter Value");
@@ -1846,6 +1951,8 @@ void NordLead1Panel::mouseMove(const juce::MouseEvent& e) {
                 const auto* hint = "Hardware front-panel button";
                 if (b.hwBit == OpenAmNl1Processor::BTN_SHIFT) hint = "Click to latch Shift. Click the destination list to change wheel routing.";
                 if (b.hwBit == kModWheelDestBtn) hint = "Click to cycle modulation wheel destinations.";
+                if (b.hwBit == kUnisonOnBtn) hint = "Toggle multi-voice Analog Unison Ensemble stage.";
+                if (b.hwBit == kUnisonModelBtn) hint = "Click to cycle Classic / Analog 60% / Analog Full. Right-click for Body & Vintage menu.";
                 onHoverInfo(b.label, "Button", -1, false, false, hint);
             } else if (np) {
                 onHoverInfo("Pitch Stick", juce::String::formatted("%+.0f%%", snap_.pitchStick * 100.0f), -1, false, false, "Wooden Pitch Stick (Shift for fine bend)");
@@ -1901,15 +2008,26 @@ void NordLead1Panel::mouseDown(const juce::MouseEvent& e) {
         if (!e.mods.isLeftButtonDown()) return;
         draggingKnob_ = i;
         dragStartY_ = pt.y;
-        dragStartVal_ = knobs_[size_t(i)].defaultVal;
-        if (auto* p = proc_.apvts().getRawParameterValue(knobs_[size_t(i)].paramId)) {
-            dragStartVal_ = p->load();
-        }
+        dragStartVal_ = knobNormValue(knobs_[size_t(i)]);
         repaintHudAndControl(knobs_[size_t(i)].bounds.expanded(12.0f));
         return;
     }
 
-    if (popupTrigger || !e.mods.isLeftButtonDown()) return;
+    if (popupTrigger) {
+        for (const auto& b : buttons_) {
+            if (!b.bounds.contains(pt)) continue;
+            if (b.hwBit == kUnisonModelBtn) {
+                showUnisonModelMenu();
+                return;
+            }
+            if (b.hwBit == kUnisonOnBtn) {
+                proc_.midiCc().showMenu("openam_unison_on", *this);
+                return;
+            }
+        }
+        return;
+    }
+    if (!e.mods.isLeftButtonDown()) return;
 
     for (const auto& ub : utilBtns_) {
         if (!ub.bounds.contains(pt)) continue;
@@ -1939,6 +2057,29 @@ void NordLead1Panel::mouseDown(const juce::MouseEvent& e) {
 
     for (const auto& b : buttons_) {
         if (!b.bounds.contains(pt)) continue;
+
+        if (b.hwBit == kUnisonOnBtn) {
+            if (auto* p = proc_.apvts().getParameter("openam_unison_on")) {
+                const bool on = proc_.apvts().getRawParameterValue("openam_unison_on")->load() >= 0.5f;
+                p->beginChangeGesture();
+                p->setValueNotifyingHost(on ? 0.0f : 1.0f);
+                p->endChangeGesture();
+                proc_.recordUndoSnapshot("openam_unison_on");
+            }
+            repaint(706, 14, 254, 108);
+            return;
+        }
+        if (b.hwBit == kUnisonModelBtn) {
+            if (auto* p = dynamic_cast<juce::RangedAudioParameter*>(proc_.apvts().getParameter("openam_unison_model"))) {
+                const int cur = std::clamp(int(std::lround(proc_.apvts().getRawParameterValue("openam_unison_model")->load())), 0, 2);
+                p->beginChangeGesture();
+                p->setValueNotifyingHost(p->convertTo0to1(float((cur + 1) % 3)));
+                p->endChangeGesture();
+                proc_.recordUndoSnapshot("openam_unison_model");
+            }
+            repaint(706, 14, 254, 108);
+            return;
+        }
 
         // Latch SHIFT (bit 7) for single-mouse VSTi SHIFT + <button> and SHIFT + knob workflows
         if (b.hwBit == OpenAmNl1Processor::BTN_SHIFT) {
@@ -2028,8 +2169,8 @@ void NordLead1Panel::mouseDrag(const juce::MouseEvent& e) {
     if (draggingKnob_ >= 0) {
         const float sens = e.mods.isShiftDown() ? 520.0f : 165.0f;
         const float nv = std::clamp(dragStartVal_ + (dragStartY_ - pt.y) / sens, 0.0f, 1.0f);
-        proc_.uiSetKnobAdc(knobs_[size_t(draggingKnob_)].adcCh, nv);
-        lastKnobVals_[size_t(draggingKnob_)] = nv;
+        setKnobNormFromUi(knobs_[size_t(draggingKnob_)], nv);
+        lastKnobVals_[size_t(draggingKnob_)] = knobNormValue(knobs_[size_t(draggingKnob_)]);
         repaintHudAndControl(knobs_[size_t(draggingKnob_)].bounds.expanded(12.0f));
         return;
     }
@@ -2088,9 +2229,9 @@ void NordLead1Panel::mouseDoubleClick(const juce::MouseEvent& e) {
         const auto& k = knobs_[i];
         if (!k.bounds.expanded(5.0f).contains(e.position)) continue;
         draggingKnob_ = -1;
-        proc_.uiSetKnobAdc(k.adcCh, k.defaultVal);
+        setKnobNormFromUi(k, k.defaultVal);
         proc_.recordUndoSnapshot(k.paramId);
-        lastKnobVals_[i] = k.defaultVal;
+        lastKnobVals_[i] = knobNormValue(k);
         repaintHudAndControl(k.bounds.expanded(12.0f));
         return;
     }
@@ -2107,13 +2248,13 @@ void NordLead1Panel::mouseWheelMove(const juce::MouseEvent& e, const juce::Mouse
     for (size_t i = 0; i < knobs_.size(); ++i) {
         const auto& k = knobs_[i];
         if (!k.bounds.expanded(5.0f).contains(e.position)) continue;
-        float cur = (k.ccEntry != nullptr || k.rawPtr != nullptr)
-            ? MidiCcMapping::valueForEntry(k.ccEntry, k.rawPtr)
-            : k.defaultVal;
-        const float step = e.mods.isShiftDown() ? 0.01f : 0.04f;
+        const float cur = knobNormValue(k);
+        const float step = (k.paramId == "openam_unison_voices")
+            ? 0.1f
+            : (e.mods.isShiftDown() ? 0.01f : 0.04f);
         const float nv = std::clamp(cur + (wheel.deltaY > 0 ? step : -step), 0.0f, 1.0f);
-        proc_.uiSetKnobAdc(k.adcCh, nv);
-        lastKnobVals_[i] = nv;
+        setKnobNormFromUi(k, nv);
+        lastKnobVals_[i] = knobNormValue(k);
         repaintHudAndControl(k.bounds.expanded(12.0f));
         return;
     }
@@ -2180,7 +2321,7 @@ void NordLead1Panel::releaseAllHeldInputs() {
 
 void NordLead1Panel::openRomChooser() {
     fileChooser_ = std::make_unique<juce::FileChooser>(
-        "Select Clavia Nord Lead 1 EPROM (.bin, .rom, or .zip)",
+        "Select Lead 1 EPROM (.bin, .rom, or .zip)",
         juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("Downloads"),
         "*.bin;*.rom;*.zip");
     juce::Component::SafePointer<NordLead1Panel> safeThis(this);
@@ -2197,7 +2338,7 @@ void NordLead1Panel::openRomChooser() {
 
 void NordLead1Panel::openSysexChooser() {
     fileChooser_ = std::make_unique<juce::FileChooser>(
-        "Load Nord Lead 1 SysEx Bank / Patch (.syx)",
+        "Load Lead 1 SysEx Bank / Patch (.syx)",
         juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),
         "*.syx");
     juce::Component::SafePointer<NordLead1Panel> safeThis(this);

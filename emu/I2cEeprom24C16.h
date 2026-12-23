@@ -9,7 +9,7 @@ namespace nl1 {
 // Connected to MC68331 GPT Port GP (0xFFF906 DDRGP, 0xFFF907 PORTGP):
 //   Bit 4 (0x10) = SDA (open-drain bidirectional)
 //   Bit 5 (0x20) = SCL (clock)
-// Protocol verified from Nord Lead 1 v2.70 firmware @ 0x10B59C..0x10B890:
+// Protocol verified from Lead 1 v2.70 firmware @ 0x10B59C..0x10B890:
 //   Device address = 0xA0 | ((addr >> 7) & 0x0E) | R/W
 //   Word address   = addr & 0xFF
 class I2cEeprom24C16 {

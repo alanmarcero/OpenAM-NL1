@@ -1,5 +1,5 @@
 // Offscreen PNG UI renderer & automated UI interaction verifier for OpenAM-NL1.
-// Boots the real Clavia Nord Lead 1 v2.70 EPROM when available; otherwise renders
+// Boots the real Lead 1 v2.70 EPROM when available; otherwise renders
 // a deterministic Program 41 demonstration snapshot so UI regressions can be
 // verified without redistributing copyrighted firmware.
 #include "PluginEditor.h"
@@ -185,6 +185,34 @@ int runUiInteractionChecks() {
     }
 
     // 1. 12V / 4V button toggles cleanly even with no ROM loaded
+    const auto uniOnBtn = panel.hwButtonBounds(nl1ui::NordLead1Panel::kUnisonOnBtn);
+    const auto uniModBtn = panel.hwButtonBounds(nl1ui::NordLead1Panel::kUnisonModelBtn);
+    check(!uniOnBtn.isEmpty() && !uniModBtn.isEmpty() && !uniOnBtn.intersects(uniModBtn),
+          "Analog Unison module buttons exist without overlap");
+    check(proc.apvts().getRawParameterValue("openam_unison_on") != nullptr
+              && proc.apvts().getRawParameterValue("openam_unison_on")->load() < 0.5f
+              && std::lround(proc.apvts().getRawParameterValue("openam_unison_model")->load()) == 1
+              && std::lround(proc.apvts().getRawParameterValue("openam_unison_voices")->load()) == 4
+              && std::fabs(proc.apvts().getRawParameterValue("openam_unison_detune")->load() - 14.0f) < 0.05f
+              && std::fabs(proc.apvts().getRawParameterValue("openam_unison_spread")->load() - 75.0f) < 0.05f,
+          "Analog Unison APVTS parameters default to off, model=1, voices=4, detune=14ct, spread=75%");
+    panel.mouseDown(makeSyntheticMouse(&panel, uniOnBtn.getCentre()));
+    panel.mouseUp(makeSyntheticMouse(&panel, uniOnBtn.getCentre()));
+    check(proc.apvts().getRawParameterValue("openam_unison_on")->load() >= 0.5f, "Analog Unison button toggles ON");
+    panel.mouseDown(makeSyntheticMouse(&panel, uniModBtn.getCentre()));
+    panel.mouseUp(makeSyntheticMouse(&panel, uniModBtn.getCentre()));
+    check(std::lround(proc.apvts().getRawParameterValue("openam_unison_model")->load()) == 2,
+          "Analog Unison model button cycles 1 -> 2");
+    panel.mouseDown(makeSyntheticMouse(&panel, uniModBtn.getCentre()));
+    panel.mouseUp(makeSyntheticMouse(&panel, uniModBtn.getCentre()));
+    panel.mouseDown(makeSyntheticMouse(&panel, uniModBtn.getCentre()));
+    panel.mouseUp(makeSyntheticMouse(&panel, uniModBtn.getCentre()));
+    panel.mouseDown(makeSyntheticMouse(&panel, uniOnBtn.getCentre()));
+    panel.mouseUp(makeSyntheticMouse(&panel, uniOnBtn.getCentre()));
+    check(proc.apvts().getRawParameterValue("openam_unison_on")->load() < 0.5f
+              && std::lround(proc.apvts().getRawParameterValue("openam_unison_model")->load()) == 1,
+          "Analog Unison buttons cycle back to default state");
+
     const auto modeBtn = panel.utilButtonBounds("mode_12v");
     check(!modeBtn.isEmpty(), "mode_12v button bounds exist");
     const bool initial12v = proc.getUiSnapshot().expansion12Voice;
