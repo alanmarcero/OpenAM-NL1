@@ -679,7 +679,7 @@ void NordLead1Board::stepCpuCycles(double cyclesToRun) {
 }
 
 void NordLead1Board::stepDspChainHalfSample(int32_t& outSample24) {
-    // Max DSP steps per half-sample (actual Nord Lead 1 loop is ~250 instructions per full stereo pair)
+    // Max DSP steps per half-sample (actual Lead 1 loop is ~250 instructions per full stereo pair)
     constexpr int kMaxHalfSteps = 420;
 
     if (expansion12Voice_) {
@@ -857,7 +857,7 @@ void NordLead1Board::renderAudio(float* outLeft, float* outRight, int numFrames)
 
     // Scale 24-bit signed DAC output [-8388608, +8388607] -> float [-1, +1]
     constexpr float kInv24 = 1.0f / 8388608.0f;
-    // Gentle SR-invariant 5 Hz DC blocker to remove Clavia's 0x000555 DAC anti-mute bias (~0.00016)
+    // Gentle SR-invariant 5 Hz DC blocker to remove the 0x000555 DAC anti-mute bias (~0.00016)
     const float dcR = float(std::exp(-31.4159265358979323846 / hostSampleRate_));
 
     const double stepRatio = nativeDspRateHz_ / hostSampleRate_;

@@ -13,7 +13,7 @@ constexpr size_t kPatchCount = 40;
 constexpr size_t kFrameBytes = 139;
 constexpr size_t kBankBytes = kPatchCount * kFrameBytes;
 constexpr size_t kPayloadOffset = 6;
-constexpr uint8_t kClaviaManufacturer = 0x33u;
+constexpr uint8_t kNl1ManufacturerId = 0x33u;
 constexpr uint8_t kDefaultDeviceId = 0x0Fu;
 constexpr uint8_t kNl1ModelId = 0x04u;
 constexpr uint8_t kBank1ProgramDump = 0x01u;
@@ -43,7 +43,7 @@ std::vector<std::string> readLines(const std::string& path, bool& opened) {
 
 bool isValidProgramFrame(const uint8_t* frame, size_t slot) {
     if (frame[0] != 0xF0u || frame[kFrameBytes - 1] != 0xF7u) return false;
-    if (frame[1] != kClaviaManufacturer || frame[2] != kDefaultDeviceId) return false;
+    if (frame[1] != kNl1ManufacturerId || frame[2] != kDefaultDeviceId) return false;
     if (frame[3] != kNl1ModelId || frame[4] != kBank1ProgramDump || frame[5] != uint8_t(slot)) return false;
     const bool interior7Bit = std::all_of(frame + 1, frame + kFrameBytes - 1,
                                           [](uint8_t b) { return b < 0x80u; });
@@ -77,7 +77,7 @@ int main(int argc, char** argv) {
                 break;
             }
         }
-        CHECK(allFramesValid, "All 40 frames are valid 139-byte Clavia NL1 dumps (dev=0x0F, 7-bit interior, lo-first nibbles)");
+        CHECK(allFramesValid, "All 40 frames are valid 139-byte NL1 dumps (dev=0x0F, 7-bit interior, lo-first nibbles)");
     }
 
     bool namesOpened = false;
