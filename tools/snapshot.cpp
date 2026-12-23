@@ -911,6 +911,66 @@ int runUiInteractionChecks() {
         sp.applyExtendedSettings(unlocked, false);
         std::printf("  stuck notes: channel filter or scale lock changed while a note is held: tail peak %.2e\n", worst);
         check(worst < 1e-4f, "A note-off still ends its note after the channel filter or scale lock changes");
+
+        // Smooth release tail across 10 ms windows with 6-voice AnalogUnisonEnsemble active
+        {
+            OpenAmNl1Processor relProc;
+            relProc.setPlayConfigDetails(0, 2, 48000.0, 480);
+            relProc.prepareToPlay(48000.0, 480);
+            check(relProc.loadRomFile(juce::File(romPath)), "Smooth-release check loads real NL1 ROM");
+            if (auto* uOn = relProc.apvts().getParameter("openam_unison_on"))
+                uOn->setValueNotifyingHost(1.0f);
+            if (auto* uVoices = relProc.apvts().getParameter("openam_unison_voices"))
+                uVoices->setValueNotifyingHost(uVoices->convertTo0to1(6.0f));
+            relProc.uiSetKnobAdc(nl1::NordLead1Board::ADC_AMP_REL, 0.50f);
+
+            juce::AudioBuffer<float> win(2, 480);
+            auto stepWin = [&](juce::MidiBuffer& m, float* outPeak) {
+                win.clear();
+                relProc.processBlock(win, m);
+                m.clear();
+                if (outPeak != nullptr)
+                    *outPeak = std::max(*outPeak, win.getMagnitude(0, 480));
+                const float rL = win.getRMSLevel(0, 0, 480);
+                const float rR = win.getRMSLevel(1, 0, 480);
+                return std::sqrt(0.5f * (rL * rL + rR * rR));
+            };
+
+            juce::MidiBuffer relMidi;
+            std::vector<float> settle(20);
+            std::generate(settle.begin(), settle.end(), [&] { return stepWin(relMidi, nullptr); });
+
+            relMidi.addEvent(on(60), 0);
+            std::vector<float> holdRms(50);
+            std::generate(holdRms.begin(), holdRms.end(), [&] { return stepWin(relMidi, nullptr); });
+            const float sustainRms = 0.25f * (holdRms[46] + holdRms[47] + holdRms[48] + holdRms[49]);
+
+            relMidi.addEvent(off(60), 0);
+            std::vector<float> relRms(250);
+            int winIdx = 0;
+            float tailPeak = 0.0f;
+            std::generate(relRms.begin(), relRms.end(), [&] {
+                float* pkPtr = (winIdx >= 230) ? &tailPeak : nullptr;
+                ++winIdx;
+                return stepWin(relMidi, pkPtr);
+            });
+
+            auto toDb = [sustainRms](float rms) {
+                return 20.0f * std::log10(std::max(rms, 1.0e-9f) / std::max(sustainRms, 1.0e-9f));
+            };
+            const int deepTailWins = static_cast<int>(std::count_if(relRms.begin(), relRms.end(), [&](float rms) {
+                const float db = toDb(rms);
+                return db >= -80.0f && db <= -55.0f;
+            }));
+            const bool hasCliff = std::adjacent_find(relRms.begin(), relRms.end(), [&](float prev, float next) {
+                const float prevDb = toDb(prev);
+                const float dropDb = prevDb - toDb(next);
+                if (prevDb > -38.0f && next < 1.0e-4f) return true;
+                return prevDb > -75.0f && dropDb > 12.0f;
+            }) != relRms.end();
+            check(sustainRms > 0.02f && !hasCliff && deepTailWins >= 10 && tailPeak < 1.0e-4f,
+                  "ROM 41 + 6v AnalogUnisonEnsemble release fades smoothly through -55..-80 dB to silence");
+        }
     }
 
     std::printf("OpenAMNL1Shot --verify-ui: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
