@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <vector>
 
-#if defined(__clang__) && defined(__x86_64__) && defined(__has_attribute)
+#if defined(__clang__) && (defined(__x86_64__) || defined(_M_X64) || defined(__aarch64__) || defined(_M_ARM64)) && defined(__has_attribute)
 #if __has_attribute(preserve_most)
 #define NL1_COLD_ABI __attribute__((noinline, cold, preserve_most))
 #endif
@@ -88,8 +88,22 @@ public:
     void writeP(uint16_t addr, uint32_t v) {
         uint32_t w = v & 0xFFFFFFu;
         pMem_[addr] = w;
+        idleHoldoff_ = kIdleVerifySamples;
         if (addr < 512u) decodeSlot(addr, w);
     }
+
+    static constexpr uint32_t kIdleVerifySamples = 512u;
+    bool hasActiveVoices() const noexcept {
+        const uint32_t* x = xPtr_;
+        const uint32_t* y = yPtr_;
+        return ((x[0x15] | y[0x15] | x[0x2B] | y[0x2B] | x[0x41] | y[0x41] | x[0x57] | y[0x57]) & 0xFFFFFFu) != 0u;
+    }
+    bool canSkipWhenIdle() const noexcept {
+        return running_ && !repActive_ && ((cvr_ & 0x80u) == 0u) && !hasActiveVoices();
+    }
+    uint32_t idleHoldoffSamples() const noexcept { return idleHoldoff_; }
+    void resetIdleHoldoff() noexcept { idleHoldoff_ = kIdleVerifySamples; }
+    void decrementIdleHoldoff() noexcept { if (idleHoldoff_ > 0u) --idleHoldoff_; }
 
     // Public registers for unit testing & inspection
     int64_t a_ = 0; // 56-bit signed accumulator A
@@ -135,6 +149,8 @@ private:
         OP_SY_RD_ALU,
         OP_SY_WR_NOP,
         OP_SY_WR_ALU,
+        OP_L_RD,
+        OP_L_WR,
         OP_DUAL_RR_MPY,
         OP_DUAL_RR_NOP,
         OP_DUAL_RR_ALU,
@@ -144,10 +160,22 @@ private:
         OP_MOVE_XR,
         OP_MOVE_RY,
         OP_R_UPDATE,
+        OP_SXY_EXT,
         OP_TCC,
         OP_JMP_IMM12,
         OP_JCC_IMM12,
-        OP_MOVEP_SSI_TX
+        OP_JSR_IMM12,
+        OP_RTS,
+        OP_MOVEP_SSI_TX,
+        OP_MOVEP_SSI_RX,
+        OP_JBIT_SSI_SR,
+        OP_DO_IMM,
+        OP_REP_IMM,
+        OP_MOVEC_IMM,
+        OP_ANDI_ORI,
+        OP_BTST_AA,
+        OP_JBIT_REG,
+        OP_COUNT
     };
     struct DecodedOp {
         const void* handler = nullptr;
@@ -217,6 +245,7 @@ private:
     uint32_t unknownOpCount_ = 0;
     uint32_t lastUnknownOp_ = 0;
     uint16_t lastUnknownPc_ = 0;
+    uint32_t idleHoldoff_ = kIdleVerifySamples;
 
     // Helpers
     static inline int64_t sext56(int64_t v) { return (v << 8) >> 8; }

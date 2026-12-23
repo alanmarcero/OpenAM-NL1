@@ -93,7 +93,7 @@ private:
     void buildTextures();
     void buildLayout();
 
-    void drawUtilityStrip(juce::Graphics& g) const;
+    void drawUtilityStrip(juce::Graphics& g, juce::Rectangle<float> clipF) const;
     void drawSilkscreen(juce::Graphics& g) const;
     void drawDisplay(juce::Graphics& g, bool emissive) const;
     void draw7SegDigit(juce::Graphics& g, juce::Rectangle<float> r, uint8_t mask, bool emissive = false) const;
@@ -103,10 +103,13 @@ private:
     void drawTactileButton(juce::Graphics& g, const ButtonItem& b, bool down, bool hovered, bool latched) const;
     void drawPitchStick(juce::Graphics& g) const;
     void drawModWheel(juce::Graphics& g) const;
-    void drawKeybed(juce::Graphics& g) const;
+    void drawKeybed(juce::Graphics& g, uint64_t notesLo, uint64_t notesHi, juce::Rectangle<float> clipF) const;
     void drawFloatingHud(juce::Graphics& g) const;
-    void paintEmitters(juce::Graphics& g, float spread) const;
-    void addEmissiveBloom(juce::Image& frame);
+    juce::Rectangle<int> currentHudBounds() const;
+    juce::Rectangle<int> keyDirtyBounds(int key0to48) const;
+    void repaintHudAndControl(juce::Rectangle<float> controlBounds);
+    void updateDisplayBloomCache();
+    void rebuildLampRegion(juce::Rectangle<int> dirtyLogical);
 
     juce::Rectangle<float> blackKeyRectFor(int keyIndex, int whiteIndexBefore) const;
     void modWheelGrooveBounds(float& outTopY, float& outBottomY) const;
@@ -133,12 +136,18 @@ private:
     juce::Image chassisLampBase_;
     juce::Image lampCache_;
     juce::Image stoneGrain_;
+    juce::Image knobSprite_;
+    juce::Image pitchStickSprite_;
+    std::vector<uint16_t> ledBloom2x_;
+    std::vector<uint16_t> displayBloom2x_;
+    juce::Image dispBloomSrc_;
+    juce::Image dispBloomTmp_;
     uint64_t lastLeds_ = 0;
     std::array<uint8_t, 2> lastDigits_{};
+    std::vector<float> lastKnobVals_;
+    mutable juce::Rectangle<int> lastHudRect_;
     uint64_t lastUiHash_ = 0;
     bool hasUiHash_ = false;
-    juce::Image bloomSrc_;
-    juce::Image bloomTmp_;
 
     std::vector<KnobItem> knobs_;
     std::vector<ButtonItem> buttons_;

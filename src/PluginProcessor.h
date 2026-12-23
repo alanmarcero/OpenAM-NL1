@@ -117,9 +117,9 @@ public:
     void setStateInformation(const void* data, int sizeInBytes) override;
 
     // ROM & SysEx Management (accepts .bin, .rom, or .zip containing the 512 KB EPROM!)
-    bool loadRomFile(const juce::File& file, bool loadDefaultPatch = true);
+    bool loadRomFile(const juce::File& file, bool loadDefaultPatch = true, bool bootNow = true);
     bool loadRomMemory(const uint8_t* data, size_t len, const juce::String& label = {});
-    bool autoDiscoverAndLoadRom(bool loadDefaultPatch = true);
+    bool autoDiscoverAndLoadRom(bool loadDefaultPatch = true, bool bootNow = true);
     bool loadSysexFile(const juce::File& file);
     bool exportEepromDump(const juce::File& file);
     bool exportCurrentSysex(const juce::File& file);
@@ -228,7 +228,7 @@ private:
     void timerCallback() override;
     void drainUiCommandsOnAudio() noexcept;
     void syncHostMidiClock(int numSamples) noexcept;
-    bool loadRomBytesInternal(const uint8_t* data, size_t len, const juce::String& label, const juce::File& sourceFile, bool loadDefaultPatch = true);
+    bool loadRomBytesInternal(const uint8_t* data, size_t len, const juce::String& label, const juce::File& sourceFile, bool loadDefaultPatch = true, bool bootNow = true);
     bool sendSysexBytes(const uint8_t* bytes, size_t len, bool markDirty = true);
     bool loadBundledPatch(int slot, bool markDirty = true);
     void pushAllParametersToBoardLocked();

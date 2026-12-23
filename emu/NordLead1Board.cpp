@@ -10,6 +10,11 @@ NordLead1Board::NordLead1Board()
     : rom_(kRomSize, 0xFF), ram_(kRamSize, 0) {
     Cpu68331::Bus bus{};
     bus.ctx = this;
+    bus.fastRom = rom_.data();
+    bus.fastRomSize = uint32_t(kRomSize);
+    bus.fastRam = ram_.data();
+    bus.fastRamBase = 0x100000u;
+    bus.fastRamSize = uint32_t(kRamSize);
     bus.read8   = &NordLead1Board::busRead8;
     bus.read16  = &NordLead1Board::busRead16;
     bus.read32  = &NordLead1Board::busRead32;
@@ -57,9 +62,18 @@ NordLead1Board::NordLead1Board(const NordLead1Board& other)
     std::memcpy(histR_, other.histR_, sizeof(histR_));
     std::memcpy(reconL_, other.reconL_, sizeof(reconL_));
     std::memcpy(reconR_, other.reconR_, sizeof(reconR_));
+    std::memcpy(dspRunBlock_, other.dspRunBlock_, sizeof(dspRunBlock_));
+    std::memcpy(dspIdleL_, other.dspIdleL_, sizeof(dspIdleL_));
+    std::memcpy(dspIdleR_, other.dspIdleR_, sizeof(dspIdleR_));
     reconActive_ = other.reconActive_;
+    reconMonoSynced_ = other.reconMonoSynced_;
     Cpu68331::Bus bus{};
     bus.ctx = this;
+    bus.fastRom = rom_.data();
+    bus.fastRomSize = uint32_t(kRomSize);
+    bus.fastRam = ram_.data();
+    bus.fastRamBase = 0x100000u;
+    bus.fastRamSize = uint32_t(kRamSize);
     bus.read8   = &NordLead1Board::busRead8;
     bus.read16  = &NordLead1Board::busRead16;
     bus.read32  = &NordLead1Board::busRead32;
@@ -139,9 +153,15 @@ void NordLead1Board::reset() {
     pitIrqCycleAccum_ = 0.0;
     resamplePhase_ = 0.0;
     cpuSubCounter_ = 0;
+    for (int i = 0; i < 3; ++i) {
+        dspRunBlock_[i] = true;
+        dspIdleL_[i] = 0;
+        dspIdleR_[i] = 0;
+    }
     std::memset(histL_, 0, sizeof(histL_));
     std::memset(histR_, 0, sizeof(histR_));
     for (int i = 0; i < kReconSections; ++i) { reconL_[i].reset(); reconR_[i].reset(); }
+    reconMonoSynced_ = true;
     dcX1L_ = dcY1L_ = 0.0f;
     dcX1R_ = dcY1R_ = 0.0f;
 
@@ -184,6 +204,7 @@ void NordLead1Board::updateReconFilter() {
         }
     }
     for (int i = 0; i < kReconSections; ++i) { reconL_[i].reset(); reconR_[i].reset(); }
+    reconMonoSynced_ = true;
 }
 
 void NordLead1Board::setHostSampleRate(double hostRateHz) {
@@ -701,25 +722,85 @@ void NordLead1Board::stepNativeSample(int32_t& outLeft24, int32_t& outRight24) {
     }
 
     // Advance MC68331 in batches of 4 native DSP samples (24,576 Hz = 6x finer than 4096 Hz PIT)
-    if ((cpuSubCounter_++ & 3u) == 0u) {
+    const uint32_t frameIdx = cpuSubCounter_++;
+    if ((frameIdx & 3u) == 0u) {
         const double cpuCyclesPerBatch = (kCpuClockHz / nativeDspRateHz_) * 4.0;
         stepCpuCycles(cpuCyclesPerBatch);
+
+        // Decide per-DSP active vs passthrough on 4-sample DO #4 boundaries right after HI08 updates.
+        // Silent DSPs run a staggered 4-of-128 sample heartbeat and wake on sample 0 of any voice write.
+        static constexpr uint32_t kHeartbeatSlot[3] = { 0u, 10u, 21u };
+        const uint32_t block32 = (frameIdx >> 2) & 31u;
+        for (int i = 0; i < 3; ++i) {
+            dspRunBlock_[i] = !dsp_[i].canSkipWhenIdle()
+                           || (dsp_[i].idleHoldoffSamples() > 0u)
+                           || (block32 == kHeartbeatSlot[i]);
+        }
     }
 
-    // Check whether firmware configured Stereo (P:$57 == MOVEP A, X:$FFEF) or Mono (P:$57 == NOP)
-    const Dsp56002& masterDsp = expansion12Voice_ ? dsp_[2] : dsp_[0];
-    const bool stereoMode = (masterDsp.readP(0x0057) == 0x08CE2Fu);
+    constexpr int kMaxHalfSteps = 420;
+    const int masterIdx = expansion12Voice_ ? 2 : 0;
+    const bool stereoMode = (dsp_[masterIdx].readP(0x0057) == 0x08CE2Fu);
 
-    if (stereoMode) {
-        stepDspChainHalfSample(outLeft24);
-        stepDspChainHalfSample(outRight24);
-    } else {
-        // In Mono mode, firmware patches Left SSI TX to NOP; single Right SSI TX feeds both DAC channels
-        int32_t mono = 0;
-        stepDspChainHalfSample(mono);
-        outLeft24 = mono;
-        outRight24 = mono;
+    auto runMasterSample = [&](int idx, int32_t& outL, int32_t& outR) {
+        auto& d = dsp_[idx];
+        if (!d.isRunning()) {
+            outL = outR = 0;
+            return;
+        }
+        if (!dspRunBlock_[idx]) {
+            outL = dspIdleL_[idx];
+            outR = dspIdleR_[idx];
+            return;
+        }
+        d.setSsiTxReady(true);
+        d.runUntilSsiTx(kMaxHalfSteps, outL);
+        outR = outL;
+        if (stereoMode) {
+            d.setSsiTxReady(true);
+            d.runUntilSsiTx(kMaxHalfSteps, outR);
+        }
+        if (d.hasActiveVoices() || outL != dspIdleL_[idx] || outR != dspIdleR_[idx]) {
+            dspIdleL_[idx] = outL;
+            dspIdleR_[idx] = outR;
+            d.resetIdleHoldoff();
+            return;
+        }
+        d.decrementIdleHoldoff();
+    };
+
+    auto runChainSample = [&](int idx, int32_t inL, int32_t inR, int32_t& outL, int32_t& outR) {
+        auto& d = dsp_[idx];
+        if (!d.isRunning() || !dspRunBlock_[idx]) {
+            outL = inL;
+            outR = inR;
+            return;
+        }
+        d.setSsiRx(inL);
+        d.setSsiTxReady(true);
+        d.runUntilSsiTx(kMaxHalfSteps, outL);
+        outR = outL;
+        if (stereoMode) {
+            d.setSsiRx(inR);
+            d.setSsiTxReady(true);
+            d.runUntilSsiTx(kMaxHalfSteps, outR);
+        }
+        if (d.hasActiveVoices() || outL != inL || outR != inR) {
+            d.resetIdleHoldoff();
+            return;
+        }
+        d.decrementIdleHoldoff();
+    };
+
+    if (!expansion12Voice_) {
+        runMasterSample(0, outLeft24, outRight24);
+        return;
     }
+
+    int32_t s2L = 0, s2R = 0, s1L = 0, s1R = 0;
+    runMasterSample(2, s2L, s2R);
+    runChainSample(1, s2L, s2R, s1L, s1R);
+    runChainSample(0, s1L, s1R, outLeft24, outRight24);
 }
 
 void NordLead1Board::advanceMs(double ms) {
@@ -734,7 +815,7 @@ void NordLead1Board::advanceMs(double ms) {
 void NordLead1Board::fastBoot() {
     if (!romLoaded_) return;
     // Phase 1: Run full cycle-accurate CPU + DSP boot for 250 ms so all DSP56002 chips
-    // finish HI08 boot mode, initialize HCR/HCIE, SSI, R0-R7, and M0-M7 registers.
+    // finish HI08 boot mode (or probe timeout in 4V mode) and initialize HCR/HCIE, SSI, R0-R7, and M0-M7.
     advanceMs(250.0);
 
     // Phase 2: Advance MC68331 + 4096 Hz PIT through the ~5.3s Pitch Stick auto-zero
@@ -791,13 +872,27 @@ void NordLead1Board::renderAudio(float* outLeft, float* outRight, int numFrames)
             float nl = float(l24) * kInv24;
             float nr = float(r24) * kInv24;
             if (useRecon) {
-                double dl = double(nl), dr = double(nr);
-                for (int s = 0; s < kReconSections; ++s) {
-                    dl = reconL_[s].process(dl);
-                    dr = reconR_[s].process(dr);
+                if (l24 == r24 && reconMonoSynced_) {
+                    double dm = double(nl);
+                    for (int s = 0; s < kReconSections; ++s)
+                        dm = reconL_[s].process(dm);
+                    nl = nr = float(dm);
+                } else {
+                    if (reconMonoSynced_) {
+                        for (int s = 0; s < kReconSections; ++s) {
+                            reconR_[s].z1 = reconL_[s].z1;
+                            reconR_[s].z2 = reconL_[s].z2;
+                        }
+                        reconMonoSynced_ = false;
+                    }
+                    double dl = double(nl), dr = double(nr);
+                    for (int s = 0; s < kReconSections; ++s) {
+                        dl = reconL_[s].process(dl);
+                        dr = reconR_[s].process(dr);
+                    }
+                    nl = float(dl);
+                    nr = float(dr);
                 }
-                nl = float(dl);
-                nr = float(dr);
             }
             histL_[0] = histL_[1]; histL_[1] = histL_[2]; histL_[2] = histL_[3];
             histL_[3] = nl;
@@ -828,6 +923,13 @@ void NordLead1Board::renderAudio(float* outLeft, float* outRight, int numFrames)
 
         if (outLeft)  outLeft[i]  = yl;
         if (outRight) outRight[i] = yr;
+    }
+
+    if (useRecon) {
+        for (int s = 0; s < kReconSections; ++s) {
+            reconL_[s].flushDenormals();
+            if (!reconMonoSynced_) reconR_[s].flushDenormals();
+        }
     }
 }
 

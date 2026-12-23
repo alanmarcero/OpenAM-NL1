@@ -2,6 +2,7 @@
 #include "NL1Fonts.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <utility>
 
 namespace nl1ui {
@@ -14,6 +15,15 @@ constexpr float kPitchTravelPx = 28.0f;
 constexpr int kTexScale = 2;
 constexpr int kLampWidth = 700;
 constexpr int kLampHeight = 322;
+constexpr int kLedBloomHalf = 28;
+constexpr int kLedBloomLogical = kLedBloomHalf * 2;
+constexpr int kLedBloom2x = kLedBloomLogical * kTexScale;
+constexpr int kDispBloomX = 49;
+constexpr int kDispBloomY = 170;
+constexpr int kDispBloomW = 95;
+constexpr int kDispBloomH = 82;
+constexpr uint64_t kKeybedLoMask = 0xFFFFFFF000000000ULL;
+constexpr uint64_t kKeybedHiMask = 0x00000000001FFFFFULL;
 
 static constexpr int kQwertyKeys[24] = {
     'Z', 'S', 'X', 'D', 'C', 'V', 'G', 'B', 'H', 'N', 'J', 'M',
@@ -104,22 +114,20 @@ void blurAxis(juce::Image& src, juce::Image& dst, int radius, bool horizontal) {
     }
 }
 
-void compositeBloom(juce::Image& frame, const juce::Image& bloom, float gain) {
-    const int fw = frame.getWidth();
-    const int fh = frame.getHeight();
+void accumulateUpsampledBloom(std::vector<uint16_t>& accumRgb2x, int fw, int fh,
+                              const juce::Image& bloom, float gain) {
     const int bw = bloom.getWidth();
     const int bh = bloom.getHeight();
-    juce::Image::BitmapData frameData(frame, juce::Image::BitmapData::readWrite);
     juce::Image::BitmapData bloomData(bloom, juce::Image::BitmapData::readOnly);
 
     for (int y = 0; y < fh; ++y) {
-        auto* frameRow = reinterpret_cast<juce::PixelARGB*>(frameData.getLinePointer(y));
         const float sy = (float(y) + 0.5f) * float(bh) / float(fh) - 0.5f;
         const int y0 = std::clamp(int(std::floor(sy)), 0, bh - 1);
         const int y1 = std::min(y0 + 1, bh - 1);
         const float fy = std::clamp(sy - std::floor(sy), 0.0f, 1.0f);
         const auto* row0 = reinterpret_cast<const juce::PixelARGB*>(bloomData.getLinePointer(y0));
         const auto* row1 = reinterpret_cast<const juce::PixelARGB*>(bloomData.getLinePointer(y1));
+        uint16_t* dstRow = accumRgb2x.data() + size_t(y * fw) * 3u;
         for (int x = 0; x < fw; ++x) {
             const float sx = (float(x) + 0.5f) * float(bw) / float(fw) - 0.5f;
             const int x0 = std::clamp(int(std::floor(sx)), 0, bw - 1);
@@ -136,10 +144,9 @@ void compositeBloom(juce::Image& frame, const juce::Image& bloom, float gain) {
             const float bb = (row0[x0].getBlue() * w00) + (row0[x1].getBlue() * w10)
                            + (row1[x0].getBlue() * w01) + (row1[x1].getBlue() * w11);
             if (br + bg + bb < 1.0f) continue;
-            frameRow[x].setARGB(255,
-                                uint8_t(std::min(255, int(frameRow[x].getRed()) + int(br * gain))),
-                                uint8_t(std::min(255, int(frameRow[x].getGreen()) + int(bg * gain))),
-                                uint8_t(std::min(255, int(frameRow[x].getBlue()) + int(bb * gain))));
+            dstRow[x * 3 + 0] = uint16_t(dstRow[x * 3 + 0] + int(br * gain));
+            dstRow[x * 3 + 1] = uint16_t(dstRow[x * 3 + 1] + int(bg * gain));
+            dstRow[x * 3 + 2] = uint16_t(dstRow[x * 3 + 2] + int(bb * gain));
         }
     }
 }
@@ -186,6 +193,7 @@ void drawWordmark(juce::Graphics& g) {
 } // namespace
 
 NordLead1Panel::NordLead1Panel(OpenAmNl1Processor& proc) : proc_(proc) {
+    setOpaque(true);
     setWantsKeyboardFocus(true);
     loadEmbeddedFonts();
     buildLayout();
@@ -292,6 +300,103 @@ void NordLead1Panel::buildTextures() {
             const int grain = int(hash2d(x, y) & 15u) - 8;
             const auto shade = [grain](int v) { return uint8_t(std::clamp(v + grain, 0, 255)); };
             row[x].setARGB(255, shade(row[x].getRed()), shade(row[x].getGreen()), shade(row[x].getBlue()));
+        }
+    }
+
+    // Bake the resting 49-key keybed into chassisCache_ so idle/scope frames draw zero keys.
+    {
+        juce::Graphics gk(chassisCache_);
+        gk.addTransform(juce::AffineTransform::scale(float(kTexScale)));
+        drawKeybed(gk, 0, 0, keybedRect_.expanded(8.0f, 12.0f));
+    }
+
+    // Pre-bake static knob body + drop shadow sprite (44x44 logical @ 2x).
+    knobSprite_ = juce::Image(juce::Image::ARGB, 44 * kTexScale, 44 * kTexScale, true, juce::SoftwareImageType());
+    {
+        juce::Graphics gk(knobSprite_);
+        gk.addTransform(juce::AffineTransform::scale(float(kTexScale)));
+        const juce::Rectangle<float> r(8.0f, 8.0f, 22.0f, 22.0f);
+        const auto face = r.reduced(1.1f).translated(-0.5f, -1.7f);
+        const auto c = face.getCentre();
+        juce::ColourGradient shade(juce::Colour(0xc1080615), c.translated(5, 5),
+                                   juce::Colour(0x00080615), c.translated(22, 5), true);
+        shade.addColour(0.55, juce::Colour(0x6c080615));
+        gk.setGradientFill(shade);
+        gk.fillEllipse(r.translated(4, 3).expanded(7));
+        juce::ColourGradient barrel(juce::Colour(0xff17171a), r.getTopLeft(), juce::Colour(0xff101014), r.getTopRight(), false);
+        barrel.addColour(0.18, juce::Colour(0xff47484b));
+        barrel.addColour(0.48, juce::Colour(0xff28292c));
+        barrel.addColour(0.86, juce::Colour(0xff111116));
+        gk.setGradientFill(barrel);
+        gk.fillEllipse(r.translated(0.3f, 1.2f));
+        gk.fillRect(r.withTrimmedTop(9).withHeight(4));
+        gk.setColour(juce::Colour(0xff17181a));
+        gk.fillEllipse(face.expanded(0.9f));
+        juce::ColourGradient cap(juce::Colour(0xff464748), face.getTopLeft(),
+                                 juce::Colour(0xff222326), face.getBottomRight(), false);
+        cap.addColour(0.55, juce::Colour(0xff323335));
+        gk.setGradientFill(cap);
+        gk.fillEllipse(face);
+        gk.setColour(juce::Colour(0x48000000));
+        gk.drawEllipse(face.reduced(1.3f), 0.65f);
+        gk.setGradientFill(juce::ColourGradient(juce::Colour(0x8cffffff), face.getTopLeft(),
+                                                juce::Colour(0x06000000), face.getCentre(), false));
+        gk.drawEllipse(face, 0.85f);
+    }
+
+    // Pre-bake wooden Pitch Stick sprite (44x40 logical @ 2x) with 46 wood-grain paths.
+    pitchStickSprite_ = juce::Image(juce::Image::ARGB, 44 * kTexScale, 40 * kTexScale, true, juce::SoftwareImageType());
+    {
+        juce::Graphics gp(pitchStickSprite_);
+        gp.addTransform(juce::AffineTransform::translation(22.0f, 18.0f).scaled(float(kTexScale)));
+        const auto endGrain = juce::Drawable::parseSVGPath("M-19 7Q0 15 19 7L15 15Q0 19 -15 15Z");
+        gp.setGradientFill(juce::ColourGradient(juce::Colour(0xffad662c), -12, 9, juce::Colour(0xff45230f), 14, 16, false));
+        gp.fillPath(endGrain);
+        const auto wood = juce::Drawable::parseSVGPath("M-19 -14Q0 -5 19 -14V8Q0 15 -19 8Z");
+        juce::ColourGradient curve(juce::Colour(0xff8a4c23), -19, 0, juce::Colour(0xff905024), 19, 0, false);
+        curve.addColour(0.07, juce::Colour(0xffefbd7d));
+        curve.addColour(0.21, juce::Colour(0xffba7942));
+        curve.addColour(0.46, juce::Colour(0xffca884b));
+        curve.addColour(0.80, juce::Colour(0xffe5a95e));
+        curve.addColour(0.93, juce::Colour(0xffffd18f));
+        gp.setGradientFill(curve);
+        gp.fillPath(wood);
+        gp.setColour(juce::Colour(0xafffe4a7));
+        gp.strokePath(wood, juce::PathStrokeType(0.6f));
+        gp.reduceClipRegion(wood);
+        for (int i = 0; i < 46; ++i) {
+            const float y = float(i) * 0.6f - 16.0f;
+            const float slope = hash01(i, 4) * 4.0f;
+            juce::Path grain;
+            grain.startNewSubPath(-20.0f, y);
+            grain.cubicTo(-8.0f, y + 4.0f, 6.0f, y + slope, 20.0f, y - 2.0f);
+            gp.setColour(juce::Colour(0xff603112).withAlpha(0.06f + hash01(i, 7) * 0.26f));
+            gp.strokePath(grain, juce::PathStrokeType(0.25f + hash01(i, 2) * 0.5f));
+        }
+    }
+
+    // Pre-bake translation-invariant 56x56 logical (112x112 @ 2x) radial LED bloom kernel.
+    ledBloom2x_.assign(size_t(kLedBloom2x * kLedBloom2x) * 3u, 0u);
+    {
+        juce::Image src(juce::Image::ARGB, kLedBloomLogical, kLedBloomLogical, true, juce::SoftwareImageType());
+        juce::Image tmp(juce::Image::ARGB, kLedBloomLogical, kLedBloomLogical, true, juce::SoftwareImageType());
+        struct BloomPass { int radius; float gain; float spread; };
+        const BloomPass passes[] = { { 6, 1.16f, 1.7f }, { 2, 0.85f, 0.3f }, { 1, 0.48f, 0.0f } };
+        const juce::Point<float> ctr{ float(kLedBloomHalf), float(kLedBloomHalf) };
+        for (const BloomPass& pass : passes) {
+            src.clear(src.getBounds(), juce::Colours::black);
+            {
+                juce::Graphics ge(src);
+                ge.setColour(juce::Colour(0xffff1805));
+                ge.fillEllipse(juce::Rectangle<float>(5.0f, 5.0f).withCentre(ctr).expanded(pass.spread));
+                ge.setColour(juce::Colour(0xffffaa5a));
+                ge.fillEllipse(juce::Rectangle<float>(3.0f, 3.0f).withCentre(ctr));
+            }
+            blurAxis(src, tmp, pass.radius, true);
+            blurAxis(tmp, src, pass.radius, false);
+            blurAxis(src, tmp, pass.radius, true);
+            blurAxis(tmp, src, pass.radius, false);
+            accumulateUpsampledBloom(ledBloom2x_, kLedBloom2x, kLedBloom2x, src, pass.gain);
         }
     }
 }
@@ -435,6 +540,7 @@ void NordLead1Panel::buildLayout() {
     lamp(30, 219, 302, "FILTER");
 
     keybedRect_ = { 273, 230, 1203, 240 };
+    lastKnobVals_.assign(knobs_.size(), -1.0f);
 }
 
 juce::Rectangle<float> NordLead1Panel::pitchTroughRect() const {
@@ -535,6 +641,31 @@ void NordLead1Panel::timerCallback() {
     refreshSnapshotIfDirty();
 }
 
+juce::Rectangle<int> NordLead1Panel::keyDirtyBounds(int key0to48) const {
+    if (key0to48 < 0 || key0to48 >= 49) return {};
+    const float ww = keybedRect_.getWidth() / 29.0f;
+    int wi = 0;
+    for (int k = 0; k < key0to48; ++k) {
+        if (!kIsBlackKey[k % 12]) ++wi;
+    }
+    const float x = kIsBlackKey[key0to48 % 12]
+        ? blackKeyRectFor(key0to48, wi).getX() - 4.0f
+        : keybedRect_.getX() + float(wi) * ww - 4.0f;
+    const float w = (kIsBlackKey[key0to48 % 12] ? (ww * 0.58f) : ww) + 12.0f;
+    return juce::Rectangle<float>(x, keybedRect_.getY() - 2.0f, w, keybedRect_.getHeight() + 4.0f)
+        .getSmallestIntegerContainer();
+}
+
+void NordLead1Panel::repaintHudAndControl(juce::Rectangle<float> controlBounds) {
+    if (!lastHudRect_.isEmpty())
+        repaint(lastHudRect_);
+    if (!controlBounds.isEmpty())
+        repaint(controlBounds.getSmallestIntegerContainer());
+    const auto nextHud = currentHudBounds();
+    if (!nextHud.isEmpty())
+        repaint(nextHud);
+}
+
 void NordLead1Panel::refreshSnapshotIfDirty() {
     if (previewOverride_.has_value())
         return;
@@ -549,11 +680,99 @@ void NordLead1Panel::refreshSnapshotIfDirty() {
         latchChanged = true;
     }
     const uint64_t h = computeUiHash(next);
-    if (!hasUiHash_ || h != lastUiHash_ || latchChanged) {
+    if (hasUiHash_ && h == lastUiHash_ && !latchChanged)
+        return;
+
+    if (!hasUiHash_ || snap_.romLoaded != next.romLoaded
+        || snap_.expansion12Voice != next.expansion12Voice) {
         snap_ = next;
         lastUiHash_ = h;
         hasUiHash_ = true;
+        for (size_t i = 0; i < knobs_.size(); ++i)
+            lastKnobVals_[i] = MidiCcMapping::valueForEntry(knobs_[i].ccEntry, knobs_[i].rawPtr);
         repaint();
+        return;
+    }
+
+    const auto prev = snap_;
+    juce::RectangleList<int> dirty;
+
+    const uint64_t ledDiff = prev.ledMask ^ next.ledMask;
+    if (ledDiff != 0) {
+        for (const auto& led : leds_) {
+            if ((ledDiff & (1ULL << led.logicalId)) != 0) {
+                dirty.add(juce::Rectangle<int>(int(std::floor(led.pos.x)) - kLedBloomHalf - 2,
+                                               int(std::floor(led.pos.y)) - kLedBloomHalf - 2,
+                                               kLedBloomLogical + 4, kLedBloomLogical + 4));
+            }
+        }
+        if ((ledDiff & (1ULL << 1)) != 0) dirty.add(juce::Rectangle<int>(16, 68, 36, 36));
+        if ((ledDiff & (1ULL << 2)) != 0) dirty.add(juce::Rectangle<int>(16, 135, 36, 36));
+    }
+    if (latchChanged)
+        dirty.add(juce::Rectangle<int>(16, 68, 36, 36));
+
+    if (prev.displayRaw[0] != next.displayRaw[0] || prev.displayRaw[1] != next.displayRaw[1])
+        dirty.add(juce::Rectangle<int>(kDispBloomX - 2, kDispBloomY - 2, kDispBloomW + 4, kDispBloomH + 4));
+
+    const uint32_t btnDiff = prev.buttonMask ^ next.buttonMask;
+    if (btnDiff != 0 || latchChanged) {
+        for (const auto& b : buttons_) {
+            const int bit = (b.hwBit == kModWheelDestBtn) ? int(OpenAmNl1Processor::BTN_SHIFT) : b.hwBit;
+            if (latchChanged || (bit >= 0 && bit < 32 && ((btnDiff & (1u << bit)) != 0)))
+                dirty.add(b.bounds.expanded(6.0f).getSmallestIntegerContainer());
+        }
+    }
+
+    const uint64_t noteLoDiff = (prev.activeNotesLo ^ next.activeNotesLo) & kKeybedLoMask;
+    const uint64_t noteHiDiff = (prev.activeNotesHi ^ next.activeNotesHi) & kKeybedHiMask;
+    if (noteLoDiff != 0 || noteHiDiff != 0) {
+        for (int k = 0; k < 49; ++k) {
+            const int midi = 36 + k;
+            const bool changed = (midi < 64)
+                ? ((noteLoDiff & (1ULL << midi)) != 0)
+                : ((noteHiDiff & (1ULL << (midi - 64))) != 0);
+            if (changed) dirty.add(keyDirtyBounds(k));
+        }
+    }
+
+    bool hudDirty = false;
+    if (std::fabs(prev.pitchStick - next.pitchStick) > 0.0005f) {
+        dirty.add(pitchTroughRect().expanded(24.0f).getSmallestIntegerContainer());
+        hudDirty = hudDirty || draggingPitch_ || hoverPitch_;
+    }
+    if (std::fabs(prev.modWheel - next.modWheel) > 0.0005f) {
+        dirty.add(modWheelSlotRect().expanded(24.0f, 10.0f).getSmallestIntegerContainer());
+        hudDirty = hudDirty || draggingMod_ || hoverMod_;
+    }
+
+    if (prev.peakL > 0.004f || prev.peakR > 0.004f || next.peakL > 0.004f || next.peakR > 0.004f)
+        dirty.add(scopeRect_.getUnion(meterRect_).expanded(3.0f).getSmallestIntegerContainer());
+
+    for (size_t i = 0; i < knobs_.size(); ++i) {
+        const float v = MidiCcMapping::valueForEntry(knobs_[i].ccEntry, knobs_[i].rawPtr);
+        if (std::fabs(v - lastKnobVals_[i]) > 0.0005f) {
+            lastKnobVals_[i] = v;
+            dirty.add(knobs_[i].bounds.expanded(12.0f).getSmallestIntegerContainer());
+            if (int(i) == hoverKnob_ || int(i) == draggingKnob_)
+                hudDirty = true;
+        }
+    }
+
+    if (hudDirty && !lastHudRect_.isEmpty())
+        dirty.add(lastHudRect_);
+
+    snap_ = next;
+    lastUiHash_ = h;
+    hasUiHash_ = true;
+
+    if (hudDirty) {
+        const auto nextHud = currentHudBounds();
+        if (!nextHud.isEmpty()) dirty.add(nextHud);
+    }
+
+    for (const auto& r : dirty) {
+        if (!r.isEmpty()) repaint(r);
     }
 }
 
@@ -563,16 +782,16 @@ void NordLead1Panel::refreshSnapshot() {
         repaint();
         return;
     }
-    snap_ = proc_.getUiSnapshot();
-    if (shiftLatched_ && (snap_.buttonMask & (1u << OpenAmNl1Processor::BTN_SHIFT)) == 0) {
-        shiftLatched_ = false;
+    if (!hasUiHash_) {
+        snap_ = proc_.getUiSnapshot();
+        lastUiHash_ = computeUiHash(snap_);
+        hasUiHash_ = true;
+        for (size_t i = 0; i < knobs_.size(); ++i)
+            lastKnobVals_[i] = MidiCcMapping::valueForEntry(knobs_[i].ccEntry, knobs_[i].rawPtr);
+        repaint();
+        return;
     }
-    if (morphLatched_ && (snap_.buttonMask & (1u << OpenAmNl1Processor::BTN_MORPH_SET)) == 0) {
-        morphLatched_ = false;
-    }
-    lastUiHash_ = computeUiHash(snap_);
-    hasUiHash_ = true;
-    repaint();
+    refreshSnapshotIfDirty();
 }
 
 void NordLead1Panel::setDisplayedScale(float scale) {
@@ -587,7 +806,7 @@ void NordLead1Panel::setPreviewSnapshot(const OpenAmNl1Processor::UiSnapshot& pr
     repaint();
 }
 
-void NordLead1Panel::drawUtilityStrip(juce::Graphics& g) const {
+void NordLead1Panel::drawUtilityStrip(juce::Graphics& g, juce::Rectangle<float> clipF) const {
     juce::ColourGradient barGrad(
         juce::Colour(0xFF1A1C22), topBarRect_.getX(), topBarRect_.getY(),
         juce::Colour(0xFF0C0D10), topBarRect_.getX(), topBarRect_.getBottom(), false);
@@ -596,13 +815,16 @@ void NordLead1Panel::drawUtilityStrip(juce::Graphics& g) const {
     g.setColour(juce::Colour(0xFF3A1216));
     g.fillRect(topBarRect_.getX(), topBarRect_.getY(), topBarRect_.getWidth(), 1.0f);
 
-    g.setFont(makeFont(tfJostSemi_, 15.0f));
-    g.setColour(juce::Colour(0xFFD7D9DE));
-    g.drawText("OpenAM-NL1", int(topBarRect_.getX() + 18.0f), int(topBarRect_.getY()), 110, int(topBarRect_.getHeight()),
-               juce::Justification::centredLeft);
+    if (clipF.getX() < 130.0f) {
+        g.setFont(makeFont(tfJostSemi_, 15.0f));
+        g.setColour(juce::Colour(0xFFD7D9DE));
+        g.drawText("OpenAM-NL1", int(topBarRect_.getX() + 18.0f), int(topBarRect_.getY()), 110, int(topBarRect_.getHeight()),
+                   juce::Justification::centredLeft);
+    }
 
     for (int i = 0; i < int(utilBtns_.size()); ++i) {
         const auto& ub = utilBtns_[size_t(i)];
+        if (!ub.bounds.expanded(2.0f).intersects(clipF)) continue;
         const bool hov = (i == hoverUtil_);
         const bool isActiveScale = (ub.id == "scale75" && std::fabs(activeScale_ - 0.75f) < 0.05f)
                                 || (ub.id == "scale100" && std::fabs(activeScale_ - 1.00f) < 0.05f)
@@ -1032,30 +1254,8 @@ void NordLead1Panel::drawNordKnob(juce::Graphics& g, const KnobItem& k, float va
     const auto r = k.bounds;
     const auto face = r.reduced(1.1f).translated(-0.5f, -1.7f);
     const auto c = face.getCentre();
-    juce::ColourGradient shade(juce::Colour(0xc1080615), c.translated(5, 5),
-                               juce::Colour(0x00080615), c.translated(22, 5), true);
-    shade.addColour(0.55, juce::Colour(0x6c080615));
-    g.setGradientFill(shade);
-    g.fillEllipse(r.translated(4, 3).expanded(7));
-    juce::ColourGradient barrel(juce::Colour(0xff17171a), r.getTopLeft(), juce::Colour(0xff101014), r.getTopRight(), false);
-    barrel.addColour(0.18, juce::Colour(0xff47484b));
-    barrel.addColour(0.48, juce::Colour(0xff28292c));
-    barrel.addColour(0.86, juce::Colour(0xff111116));
-    g.setGradientFill(barrel);
-    g.fillEllipse(r.translated(0.3f, 1.2f));
-    g.fillRect(r.withTrimmedTop(9).withHeight(4));
-    g.setColour(juce::Colour(0xff17181a));
-    g.fillEllipse(face.expanded(0.9f));
-    juce::ColourGradient cap(juce::Colour(0xff464748), face.getTopLeft(),
-                             juce::Colour(0xff222326), face.getBottomRight(), false);
-    cap.addColour(0.55, juce::Colour(0xff323335));
-    g.setGradientFill(cap);
-    g.fillEllipse(face);
-    g.setColour(juce::Colour(0x48000000));
-    g.drawEllipse(face.reduced(1.3f), 0.65f);
-    g.setGradientFill(juce::ColourGradient(juce::Colour(0x8cffffff), face.getTopLeft(),
-                                          juce::Colour(0x06000000), face.getCentre(), false));
-    g.drawEllipse(face, 0.85f);
+    g.setColour(juce::Colours::white);
+    g.drawImage(knobSprite_, juce::Rectangle<float>(r.getX() - 8.0f, r.getY() - 8.0f, 44.0f, 44.0f));
     const float angle = (value - 0.5f) * 1.43f * kPi;
     const auto pointer = juce::Line<float>(c.getPointOnCircumference(1.8f, angle),
                                            c.getPointOnCircumference(11.0f, angle));
@@ -1110,33 +1310,12 @@ void NordLead1Panel::drawPitchStick(juce::Graphics& g) const {
     g.setColour(juce::Colour(0xff08060a));
     g.fillRect(slot);
     const float bend = std::clamp(snap_.pitchStick, -1.0f, 1.0f);
-    juce::Graphics::ScopedSaveState save(g);
-    g.addTransform(juce::AffineTransform::rotation(bend * 0.10f)
-                   .translated(slot.getCentreX() + bend * 13.0f, slot.getCentreY() - 2.0f));
-    static const auto endGrain = juce::Drawable::parseSVGPath("M-19 7Q0 15 19 7L15 15Q0 19 -15 15Z");
-    g.setGradientFill(juce::ColourGradient(juce::Colour(0xffad662c), -12, 9, juce::Colour(0xff45230f), 14, 16, false));
-    g.fillPath(endGrain);
-    static const auto wood = juce::Drawable::parseSVGPath("M-19 -14Q0 -5 19 -14V8Q0 15 -19 8Z");
-    juce::ColourGradient curve(juce::Colour(0xff8a4c23), -19, 0, juce::Colour(0xff905024), 19, 0, false);
-    curve.addColour(0.07, juce::Colour(0xffefbd7d));
-    curve.addColour(0.21, juce::Colour(0xffba7942));
-    curve.addColour(0.46, juce::Colour(0xffca884b));
-    curve.addColour(0.80, juce::Colour(0xffe5a95e));
-    curve.addColour(0.93, juce::Colour(0xffffd18f));
-    g.setGradientFill(curve);
-    g.fillPath(wood);
-    g.setColour(juce::Colour(0xafffe4a7));
-    g.strokePath(wood, juce::PathStrokeType(0.6f));
-    g.reduceClipRegion(wood);
-    for (int i = 0; i < 46; ++i) {
-        const float y = float(i) * 0.6f - 16;
-        const float slope = hash01(i, 4) * 4;
-        juce::Path grain;
-        grain.startNewSubPath(-20, y);
-        grain.cubicTo(-8, y + 4, 6, y + slope, 20, y - 2);
-        g.setColour(juce::Colour(0xff603112).withAlpha(0.06f + hash01(i, 7) * 0.26f));
-        g.strokePath(grain, juce::PathStrokeType(0.25f + hash01(i, 2) * 0.5f));
-    }
+    g.setColour(juce::Colours::white);
+    const auto xf = juce::AffineTransform::scale(1.0f / float(kTexScale))
+                        .translated(-22.0f, -18.0f)
+                        .rotated(bend * 0.10f)
+                        .translated(slot.getCentreX() + bend * 13.0f, slot.getCentreY() - 2.0f);
+    g.drawImageTransformed(pitchStickSprite_, xf);
 }
 
 void NordLead1Panel::drawModWheel(juce::Graphics& g) const {
@@ -1189,20 +1368,22 @@ juce::Rectangle<float> NordLead1Panel::blackKeyRectFor(int keyIndex, int whiteIn
              keybedRect_.getY(), bw, bh };
 }
 
-void NordLead1Panel::drawKeybed(juce::Graphics& g) const {
+void NordLead1Panel::drawKeybed(juce::Graphics& g, uint64_t notesLo, uint64_t notesHi,
+                                juce::Rectangle<float> clipF) const {
     const float ww = keybedRect_.getWidth() / 29.0f;
     const float wh = keybedRect_.getHeight();
     auto isNoteDown = [&](int midi) {
-        if (midi < 64) return (snap_.activeNotesLo & (1ULL << midi)) != 0;
-        return (snap_.activeNotesHi & (1ULL << (midi - 64))) != 0;
+        if (midi < 64) return (notesLo & (1ULL << midi)) != 0;
+        return (notesHi & (1ULL << (midi - 64))) != 0;
     };
 
     int wi = 0;
     for (int k = 0; k < 49; ++k) {
         if (kIsBlackKey[k % 12]) continue;
-        const bool down = isNoteDown(36 + k);
         const juce::Rectangle<float> key(keybedRect_.getX() + float(wi++) * ww, keybedRect_.getY(),
                                          ww - 1.4f, wh);
+        if (!key.intersects(clipF)) continue;
+        const bool down = isNoteDown(36 + k);
         const auto face = key.withTrimmedBottom(down ? 1.0f : 5.0f);
         juce::ColourGradient edge(juce::Colour(0xff87847e), key.getBottomLeft(),
                                   juce::Colour(0xffd4d1ca), key.getBottomLeft().translated(0, -6), false);
@@ -1243,6 +1424,7 @@ void NordLead1Panel::drawKeybed(juce::Graphics& g) const {
         }
         const bool down = isNoteDown(36 + k);
         const auto key = blackKeyRectFor(k, wi);
+        if (!key.expanded(6.0f, 2.0f).intersects(clipF)) continue;
         const auto face = key.reduced(2.2f, 0).withTrimmedBottom(down ? 3.5f : 10.0f);
         const float cast = down ? 1.5f : 4.5f;
         for (float offset = 1.0f; offset > 0.0f; offset -= 0.125f) {
@@ -1306,6 +1488,41 @@ juce::String NordLead1Panel::formatKnobValue(const KnobItem& k, float v) const {
     return juce::String(int(std::lround(v * 100.0f))) + "%";
 }
 
+juce::Rectangle<int> NordLead1Panel::currentHudBounds() const {
+    juce::String txt;
+    float anchorX = 0.0f;
+    float anchorY = 0.0f;
+
+    if (draggingPitch_ || hoverPitch_) {
+        const int pct = int(std::lround(snap_.pitchStick * 100.0f));
+        txt = "PITCH STICK : " + juce::String(pct > 0 ? "+" : "") + juce::String(pct) + "%";
+        anchorX = pitchTroughRect().getCentreX();
+        anchorY = pitchTroughRect().getY() - 26.0f;
+    }
+    if (txt.isEmpty() && (draggingMod_ || hoverMod_)) {
+        const int pct = int(std::lround(snap_.modWheel * 100.0f));
+        txt = "MOD WHEEL : " + juce::String(pct) + "%";
+        anchorX = modWheelSlotRect().getCentreX();
+        anchorY = modWheelSlotRect().getY() - 26.0f;
+    }
+    if (txt.isEmpty()) {
+        const int idx = (draggingKnob_ >= 0) ? draggingKnob_ : hoverKnob_;
+        if (idx < 0 || idx >= int(knobs_.size())) return {};
+        const auto& k = knobs_[size_t(idx)];
+        float v = k.defaultVal;
+        if (k.ccEntry != nullptr || k.rawPtr != nullptr)
+            v = MidiCcMapping::valueForEntry(k.ccEntry, k.rawPtr);
+        txt = k.label + " : " + formatKnobValue(k, v);
+        anchorX = k.bounds.getCentreX();
+        anchorY = std::max(6.0f, k.bounds.getY() - 32.0f);
+    }
+
+    const auto font = makeFont(tfMono_, 11.2f);
+    const float tw = juce::GlyphArrangement::getStringWidth(font, txt) + 20.0f;
+    const float hx = std::clamp(anchorX - tw * 0.5f, 10.0f, float(kLogicalW) - 10.0f - tw);
+    return juce::Rectangle<float>(hx, anchorY, tw, 22.0f).expanded(3.0f).getSmallestIntegerContainer();
+}
+
 void NordLead1Panel::drawFloatingHud(juce::Graphics& g) const {
     juce::String txt;
     float anchorX = 0.0f;
@@ -1328,10 +1545,14 @@ void NordLead1Panel::drawFloatingHud(juce::Graphics& g) const {
     }
     if (txt.isEmpty()) {
         const int idx = (draggingKnob_ >= 0) ? draggingKnob_ : hoverKnob_;
-        if (idx < 0 || idx >= int(knobs_.size())) return;
+        if (idx < 0 || idx >= int(knobs_.size())) {
+            lastHudRect_ = {};
+            return;
+        }
         const auto& k = knobs_[size_t(idx)];
         float v = k.defaultVal;
-        if (auto* p = proc_.apvts().getRawParameterValue(k.paramId)) v = p->load();
+        if (k.ccEntry != nullptr || k.rawPtr != nullptr)
+            v = MidiCcMapping::valueForEntry(k.ccEntry, k.rawPtr);
         txt = k.label + " : " + formatKnobValue(k, v);
         anchorX = k.bounds.getCentreX();
         anchorY = std::max(6.0f, k.bounds.getY() - 32.0f);
@@ -1342,6 +1563,7 @@ void NordLead1Panel::drawFloatingHud(juce::Graphics& g) const {
     const float tw = juce::GlyphArrangement::getStringWidth(font, txt) + 20.0f;
     const float hx = std::clamp(anchorX - tw * 0.5f, 10.0f, float(kLogicalW) - 10.0f - tw);
     const juce::Rectangle<float> box(hx, anchorY, tw, 22.0f);
+    lastHudRect_ = box.expanded(3.0f).getSmallestIntegerContainer();
 
     g.setColour(juce::Colour(0xEE121419));
     g.fillRoundedRectangle(box, 4.0f);
@@ -1352,32 +1574,151 @@ void NordLead1Panel::drawFloatingHud(juce::Graphics& g) const {
     g.drawText(txt, box.toNearestInt(), juce::Justification::centred);
 }
 
-void NordLead1Panel::paint(juce::Graphics& g) {
-    g.drawImageTransformed(chassisCache_, juce::AffineTransform::scale(1.0f / kTexScale));
-    const std::array<uint8_t, 2> digits { snap_.displayRaw[0], snap_.displayRaw[1] };
-    if (lampCache_.isNull() || lastLeds_ != snap_.ledMask || lastDigits_ != digits) {
-        if (chassisLampBase_.isNull()) {
-            chassisLampBase_ = chassisCache_.getClippedImage({ 0, 0, kLampWidth * kTexScale, kLampHeight * kTexScale }).createCopy();
-        }
-        if (lampCache_.isNull()) {
-            lampCache_ = juce::Image(juce::Image::ARGB, kLampWidth * kTexScale, kLampHeight * kTexScale, false, juce::SoftwareImageType());
-        }
+void NordLead1Panel::updateDisplayBloomCache() {
+    constexpr int kDispW2 = kDispBloomW * kTexScale;
+    constexpr int kDispH2 = kDispBloomH * kTexScale;
+    displayBloom2x_.assign(size_t(kDispW2 * kDispH2) * 3u, 0u);
+    if (dispBloomSrc_.isNull()) {
+        dispBloomSrc_ = juce::Image(juce::Image::ARGB, kDispBloomW, kDispBloomH, true, juce::SoftwareImageType());
+        dispBloomTmp_ = juce::Image(juce::Image::ARGB, kDispBloomW, kDispBloomH, true, juce::SoftwareImageType());
+    }
+    struct BloomPass { int radius; float gain; };
+    const BloomPass passes[] = { { 6, 1.16f }, { 2, 0.85f }, { 1, 0.48f } };
+    for (const BloomPass& pass : passes) {
+        dispBloomSrc_.clear(dispBloomSrc_.getBounds(), juce::Colours::black);
         {
-            juce::Graphics lamps(lampCache_);
-            lamps.drawImageAt(chassisLampBase_, 0, 0);
-            lamps.addTransform(juce::AffineTransform::scale(float(kTexScale)));
+            juce::Graphics emitters(dispBloomSrc_);
+            emitters.addTransform(juce::AffineTransform::translation(float(-kDispBloomX), float(-kDispBloomY)));
+            drawDisplay(emitters, true);
+        }
+        blurAxis(dispBloomSrc_, dispBloomTmp_, pass.radius, true);
+        blurAxis(dispBloomTmp_, dispBloomSrc_, pass.radius, false);
+        blurAxis(dispBloomSrc_, dispBloomTmp_, pass.radius, true);
+        blurAxis(dispBloomTmp_, dispBloomSrc_, pass.radius, false);
+        accumulateUpsampledBloom(displayBloom2x_, kDispW2, kDispH2, dispBloomSrc_, pass.gain);
+    }
+}
+
+void NordLead1Panel::rebuildLampRegion(juce::Rectangle<int> dirtyLogical) {
+    const auto region = dirtyLogical.getIntersection({ 0, 0, kLampWidth, kLampHeight });
+    if (region.isEmpty()) return;
+    const juce::Rectangle<int> r2(region.getX() * kTexScale, region.getY() * kTexScale,
+                                  region.getWidth() * kTexScale, region.getHeight() * kTexScale);
+
+    {
+        juce::Image::BitmapData baseData(chassisLampBase_, juce::Image::BitmapData::readOnly);
+        juce::Image::BitmapData dstData(lampCache_, juce::Image::BitmapData::writeOnly);
+        const size_t rowBytes = size_t(r2.getWidth()) * sizeof(juce::PixelARGB);
+        for (int y = r2.getY(); y < r2.getBottom(); ++y) {
+            const auto* srcRow = reinterpret_cast<const juce::PixelARGB*>(baseData.getLinePointer(y));
+            auto* dstRow = reinterpret_cast<juce::PixelARGB*>(dstData.getLinePointer(y));
+            std::memcpy(dstRow + r2.getX(), srcRow + r2.getX(), rowBytes);
+        }
+    }
+
+    {
+        juce::Graphics lamps(lampCache_);
+        lamps.reduceClipRegion(r2);
+        lamps.addTransform(juce::AffineTransform::scale(float(kTexScale)));
+        const auto regionF = region.toFloat();
+        if (regionF.intersects(displayRect_.expanded(4.0f)))
             drawDisplay(lamps, false);
-            for (const auto& led : leds_)
+        for (const auto& led : leds_) {
+            if (regionF.expanded(8.0f).contains(led.pos))
                 drawHardwareLed(lamps, led.pos, (snap_.ledMask & (1ULL << led.logicalId)) != 0);
         }
-        addEmissiveBloom(lampCache_);
+    }
+
+    juce::Image::BitmapData frameData(lampCache_, juce::Image::BitmapData::readWrite);
+    auto addStamp2x = [&](juce::Rectangle<int> stampBox2x, const std::vector<uint16_t>& rgb2x) {
+        const auto inter = r2.getIntersection(stampBox2x);
+        if (inter.isEmpty()) return;
+        const int sw = stampBox2x.getWidth();
+        for (int y = inter.getY(); y < inter.getBottom(); ++y) {
+            auto* frameRow = reinterpret_cast<juce::PixelARGB*>(frameData.getLinePointer(y));
+            const uint16_t* kRow = rgb2x.data() + size_t((y - stampBox2x.getY()) * sw) * 3u;
+            for (int x = inter.getX(); x < inter.getRight(); ++x) {
+                const int kx = (x - stampBox2x.getX()) * 3;
+                const uint16_t ar = kRow[kx + 0];
+                const uint16_t ag = kRow[kx + 1];
+                const uint16_t ab = kRow[kx + 2];
+                if ((ar | ag | ab) == 0u) continue;
+                frameRow[x].setARGB(255,
+                                    uint8_t(std::min(255, int(frameRow[x].getRed()) + int(ar))),
+                                    uint8_t(std::min(255, int(frameRow[x].getGreen()) + int(ag))),
+                                    uint8_t(std::min(255, int(frameRow[x].getBlue()) + int(ab))));
+            }
+        }
+    };
+
+    addStamp2x({ kDispBloomX * kTexScale, kDispBloomY * kTexScale,
+                 kDispBloomW * kTexScale, kDispBloomH * kTexScale }, displayBloom2x_);
+
+    for (const auto& led : leds_) {
+        if ((snap_.ledMask & (1ULL << led.logicalId)) == 0) continue;
+        const int cx2 = juce::roundToInt(led.pos.x * float(kTexScale));
+        const int cy2 = juce::roundToInt(led.pos.y * float(kTexScale));
+        addStamp2x({ cx2 - kLedBloom2x / 2, cy2 - kLedBloom2x / 2, kLedBloom2x, kLedBloom2x }, ledBloom2x_);
+    }
+}
+
+void NordLead1Panel::paint(juce::Graphics& g) {
+    const auto clip = g.getClipBounds().getIntersection(getLocalBounds());
+    if (clip.isEmpty()) return;
+    const auto clipF = clip.toFloat();
+
+    const int chassisH = kLogicalH - int(kUtilH);
+    const auto chassisClip = clip.getIntersection({ 0, 0, kLogicalW, chassisH });
+    if (!chassisClip.isEmpty()) {
+        g.setColour(juce::Colours::white);
+        g.drawImage(chassisCache_,
+                    chassisClip.getX(), chassisClip.getY(), chassisClip.getWidth(), chassisClip.getHeight(),
+                    chassisClip.getX() * kTexScale, chassisClip.getY() * kTexScale,
+                    chassisClip.getWidth() * kTexScale, chassisClip.getHeight() * kTexScale);
+    }
+
+    const std::array<uint8_t, 2> digits { snap_.displayRaw[0], snap_.displayRaw[1] };
+    if (lampCache_.isNull()) {
+        chassisLampBase_ = chassisCache_.getClippedImage({ 0, 0, kLampWidth * kTexScale, kLampHeight * kTexScale }).createCopy();
+        lampCache_ = juce::Image(juce::Image::ARGB, kLampWidth * kTexScale, kLampHeight * kTexScale, false, juce::SoftwareImageType());
+        updateDisplayBloomCache();
+        rebuildLampRegion({ 0, 0, kLampWidth, kLampHeight });
         lastLeds_ = snap_.ledMask;
         lastDigits_ = digits;
+    } else if (lastLeds_ != snap_.ledMask || lastDigits_ != digits) {
+        juce::RectangleList<int> dirtyLamps;
+        if (lastDigits_ != digits) {
+            updateDisplayBloomCache();
+            dirtyLamps.add(juce::Rectangle<int>(kDispBloomX, kDispBloomY, kDispBloomW, kDispBloomH));
+            lastDigits_ = digits;
+        }
+        const uint64_t diff = lastLeds_ ^ snap_.ledMask;
+        if (diff != 0) {
+            for (const auto& led : leds_) {
+                if ((diff & (1ULL << led.logicalId)) != 0) {
+                    dirtyLamps.add(juce::Rectangle<int>(int(std::floor(led.pos.x)) - kLedBloomHalf - 1,
+                                                        int(std::floor(led.pos.y)) - kLedBloomHalf - 1,
+                                                        kLedBloomLogical + 2, kLedBloomLogical + 2));
+                }
+            }
+            lastLeds_ = snap_.ledMask;
+        }
+        for (const auto& dr : dirtyLamps)
+            rebuildLampRegion(dr);
     }
-    g.drawImageTransformed(lampCache_, juce::AffineTransform::scale(1.0f / kTexScale));
+
+    const auto lampClip = clip.getIntersection({ 0, 0, kLampWidth, kLampHeight });
+    if (!lampClip.isEmpty()) {
+        g.setColour(juce::Colours::white);
+        g.drawImage(lampCache_,
+                    lampClip.getX(), lampClip.getY(), lampClip.getWidth(), lampClip.getHeight(),
+                    lampClip.getX() * kTexScale, lampClip.getY() * kTexScale,
+                    lampClip.getWidth() * kTexScale, lampClip.getHeight() * kTexScale);
+    }
 
     for (int i = 0; i < int(knobs_.size()); ++i) {
         const auto& k = knobs_[size_t(i)];
+        if (!k.bounds.expanded(12.0f).intersects(clipF)) continue;
         const float v = (k.ccEntry != nullptr || k.rawPtr != nullptr)
             ? MidiCcMapping::valueForEntry(k.ccEntry, k.rawPtr)
             : k.defaultVal;
@@ -1385,53 +1726,51 @@ void NordLead1Panel::paint(juce::Graphics& g) {
     }
     for (int i = 0; i < int(buttons_.size()); ++i) {
         const auto& b = buttons_[size_t(i)];
+        if (!b.bounds.expanded(4.0f).intersects(clipF)) continue;
         const bool latched = (b.hwBit == OpenAmNl1Processor::BTN_SHIFT && shiftLatched_)
                           || (b.hwBit == OpenAmNl1Processor::BTN_MORPH_SET && morphLatched_);
         const int bit = (b.hwBit == kModWheelDestBtn) ? int(OpenAmNl1Processor::BTN_SHIFT) : b.hwBit;
         const bool down = (bit >= 0 && bit < 32) ? ((snap_.buttonMask & (1u << bit)) != 0) : false;
         drawTactileButton(g, b, down || latched, i == hoverBtn_, latched);
     }
-    const bool morphLed = ((snap_.ledMask & (1ULL << 1)) != 0) || morphLatched_;
-    const bool manualLed = (snap_.ledMask & (1ULL << 2)) != 0;
-    drawHardwareLed(g, { 34, 86 }, morphLed);
-    drawHardwareLed(g, { 34, 153 }, manualLed, true);
-    drawPitchStick(g);
-    drawModWheel(g);
-    drawKeybed(g);
-    drawUtilityStrip(g);
-    drawFloatingHud(g);
-}
 
-void NordLead1Panel::paintEmitters(juce::Graphics& g, float spread) const {
-    for (const auto& led : leds_) {
-        if ((snap_.ledMask & (1ULL << led.logicalId)) == 0) continue;
-        g.setColour(juce::Colour(0xffff1805));
-        g.fillEllipse(juce::Rectangle<float>(5, 5).withCentre(led.pos).expanded(spread));
-        g.setColour(juce::Colour(0xffffaa5a));
-        g.fillEllipse(juce::Rectangle<float>(3, 3).withCentre(led.pos));
+    if (clipF.intersects(juce::Rectangle<float>(18.0f, 70.0f, 32.0f, 32.0f))) {
+        const bool morphLed = ((snap_.ledMask & (1ULL << 1)) != 0) || morphLatched_;
+        drawHardwareLed(g, { 34, 86 }, morphLed);
     }
-    drawDisplay(g, true);
-}
+    if (clipF.intersects(juce::Rectangle<float>(18.0f, 137.0f, 32.0f, 32.0f))) {
+        const bool manualLed = (snap_.ledMask & (1ULL << 2)) != 0;
+        drawHardwareLed(g, { 34, 153 }, manualLed, true);
+    }
+    if (pitchTroughRect().expanded(22.0f).intersects(clipF))
+        drawPitchStick(g);
+    if (modWheelSlotRect().expanded(24.0f, 8.0f).intersects(clipF))
+        drawModWheel(g);
 
-void NordLead1Panel::addEmissiveBloom(juce::Image& frame) {
-    if (bloomSrc_.isNull()) {
-        bloomSrc_ = juce::Image(juce::Image::ARGB, kLampWidth, kLampHeight, true, juce::SoftwareImageType());
-        bloomTmp_ = juce::Image(juce::Image::ARGB, kLampWidth, kLampHeight, true, juce::SoftwareImageType());
-    }
-    struct BloomPass { int radius; float gain; float spread; };
-    const BloomPass passes[] = { { 6, 1.16f, 1.7f }, { 2, 0.85f, 0.3f }, { 1, 0.48f, 0.0f } };
-    for (const BloomPass& pass : passes) {
-        bloomSrc_.clear(bloomSrc_.getBounds(), juce::Colours::black);
-        {
-            juce::Graphics emitters(bloomSrc_);
-            paintEmitters(emitters, pass.spread);
+    const uint64_t activeLo = snap_.activeNotesLo & kKeybedLoMask;
+    const uint64_t activeHi = snap_.activeNotesHi & kKeybedHiMask;
+    if ((activeLo != 0 || activeHi != 0) && keybedRect_.expanded(8.0f, 12.0f).intersects(clipF)) {
+        juce::RectangleList<int> pressedCols;
+        for (int k = 0; k < 49; ++k) {
+            const int midi = 36 + k;
+            const bool down = (midi < 64)
+                ? ((activeLo & (1ULL << midi)) != 0)
+                : ((activeHi & (1ULL << (midi - 64))) != 0);
+            if (down) {
+                const auto kb = keyDirtyBounds(k).getIntersection(clip);
+                if (!kb.isEmpty()) pressedCols.add(kb);
+            }
         }
-        blurAxis(bloomSrc_, bloomTmp_, pass.radius, true);
-        blurAxis(bloomTmp_, bloomSrc_, pass.radius, false);
-        blurAxis(bloomSrc_, bloomTmp_, pass.radius, true);
-        blurAxis(bloomTmp_, bloomSrc_, pass.radius, false);
-        compositeBloom(frame, bloomSrc_, pass.gain);
+        if (!pressedCols.isEmpty()) {
+            juce::Graphics::ScopedSaveState save(g);
+            g.reduceClipRegion(pressedCols);
+            drawKeybed(g, snap_.activeNotesLo, snap_.activeNotesHi, pressedCols.getBounds().toFloat());
+        }
     }
+
+    if (topBarRect_.intersects(clipF))
+        drawUtilityStrip(g, clipF);
+    drawFloatingHud(g);
 }
 
 int NordLead1Panel::hitTestKeybed(juce::Point<float> pt, uint8_t& outVel) const {
@@ -1480,6 +1819,15 @@ void NordLead1Panel::mouseMove(const juce::MouseEvent& e) {
     const bool onKey = keybedRect_.contains(pt);
 
     if (nk != hoverKnob_ || nb != hoverBtn_ || nu != hoverUtil_ || np != hoverPitch_ || nm != hoverMod_) {
+        juce::RectangleList<int> dirty;
+        if (hoverKnob_ >= 0) dirty.add(knobs_[size_t(hoverKnob_)].bounds.expanded(12.0f).getSmallestIntegerContainer());
+        if (nk >= 0) dirty.add(knobs_[size_t(nk)].bounds.expanded(12.0f).getSmallestIntegerContainer());
+        if (hoverBtn_ >= 0) dirty.add(buttons_[size_t(hoverBtn_)].bounds.expanded(6.0f).getSmallestIntegerContainer());
+        if (nb >= 0) dirty.add(buttons_[size_t(nb)].bounds.expanded(6.0f).getSmallestIntegerContainer());
+        if (hoverUtil_ >= 0) dirty.add(utilBtns_[size_t(hoverUtil_)].bounds.expanded(3.0f).getSmallestIntegerContainer());
+        if (nu >= 0) dirty.add(utilBtns_[size_t(nu)].bounds.expanded(3.0f).getSmallestIntegerContainer());
+        if (!lastHudRect_.isEmpty()) dirty.add(lastHudRect_);
+
         hoverKnob_ = nk;
         hoverBtn_ = nb;
         hoverUtil_ = nu;
@@ -1507,7 +1855,11 @@ void NordLead1Panel::mouseMove(const juce::MouseEvent& e) {
                 onHoverInfo({}, {}, -1, false, false, {});
             }
         }
-        repaint();
+        const auto nextHud = currentHudBounds();
+        if (!nextHud.isEmpty()) dirty.add(nextHud);
+        for (const auto& r : dirty) {
+            if (!r.isEmpty()) repaint(r);
+        }
     }
     const bool interactive = (nk >= 0 || nb >= 0 || nu >= 0 || np || nm || onKey);
     setMouseCursor(interactive ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
@@ -1515,9 +1867,16 @@ void NordLead1Panel::mouseMove(const juce::MouseEvent& e) {
 
 void NordLead1Panel::mouseExit(const juce::MouseEvent&) {
     if (hoverKnob_ == -1 && hoverBtn_ == -1 && hoverUtil_ == -1 && !hoverPitch_ && !hoverMod_) return;
+    juce::RectangleList<int> dirty;
+    if (hoverKnob_ >= 0) dirty.add(knobs_[size_t(hoverKnob_)].bounds.expanded(12.0f).getSmallestIntegerContainer());
+    if (hoverBtn_ >= 0) dirty.add(buttons_[size_t(hoverBtn_)].bounds.expanded(6.0f).getSmallestIntegerContainer());
+    if (hoverUtil_ >= 0) dirty.add(utilBtns_[size_t(hoverUtil_)].bounds.expanded(3.0f).getSmallestIntegerContainer());
+    if (!lastHudRect_.isEmpty()) dirty.add(lastHudRect_);
     hoverKnob_ = hoverBtn_ = hoverUtil_ = -1;
     hoverPitch_ = hoverMod_ = false;
-    repaint();
+    for (const auto& r : dirty) {
+        if (!r.isEmpty()) repaint(r);
+    }
 }
 
 void NordLead1Panel::showKnobContextMenu(int knobIndex) {
@@ -1546,7 +1905,7 @@ void NordLead1Panel::mouseDown(const juce::MouseEvent& e) {
         if (auto* p = proc_.apvts().getRawParameterValue(knobs_[size_t(i)].paramId)) {
             dragStartVal_ = p->load();
         }
-        repaint();
+        repaintHudAndControl(knobs_[size_t(i)].bounds.expanded(12.0f));
         return;
     }
 
@@ -1670,7 +2029,8 @@ void NordLead1Panel::mouseDrag(const juce::MouseEvent& e) {
         const float sens = e.mods.isShiftDown() ? 520.0f : 165.0f;
         const float nv = std::clamp(dragStartVal_ + (dragStartY_ - pt.y) / sens, 0.0f, 1.0f);
         proc_.uiSetKnobAdc(knobs_[size_t(draggingKnob_)].adcCh, nv);
-        repaint();
+        lastKnobVals_[size_t(draggingKnob_)] = nv;
+        repaintHudAndControl(knobs_[size_t(draggingKnob_)].bounds.expanded(12.0f));
         return;
     }
     if (draggingPitch_) {
@@ -1701,15 +2061,21 @@ void NordLead1Panel::mouseDrag(const juce::MouseEvent& e) {
 }
 
 void NordLead1Panel::mouseUp(const juce::MouseEvent&) {
+    int prevDragKnob = draggingKnob_;
     if (draggingKnob_ >= 0 && draggingKnob_ < int(knobs_.size())) {
         proc_.recordUndoSnapshot(knobs_[size_t(draggingKnob_)].paramId);
     }
     draggingKnob_ = -1;
+    if (prevDragKnob >= 0 && prevDragKnob < int(knobs_.size()))
+        repaintHudAndControl(knobs_[size_t(prevDragKnob)].bounds.expanded(12.0f));
     if (draggingPitch_) {
         draggingPitch_ = false;
         proc_.uiSetPitchStick(0.0f);
     }
-    draggingMod_ = false;
+    if (draggingMod_) {
+        draggingMod_ = false;
+        repaintHudAndControl(modWheelSlotRect().expanded(24.0f, 10.0f));
+    }
     if (activeMouseKey_ >= 0) {
         proc_.uiSetKeybedKey(activeMouseKey_, false, 0);
         activeMouseKey_ = -1;
@@ -1718,12 +2084,14 @@ void NordLead1Panel::mouseUp(const juce::MouseEvent&) {
 }
 
 void NordLead1Panel::mouseDoubleClick(const juce::MouseEvent& e) {
-    for (const auto& k : knobs_) {
+    for (size_t i = 0; i < knobs_.size(); ++i) {
+        const auto& k = knobs_[i];
         if (!k.bounds.expanded(5.0f).contains(e.position)) continue;
         draggingKnob_ = -1;
         proc_.uiSetKnobAdc(k.adcCh, k.defaultVal);
         proc_.recordUndoSnapshot(k.paramId);
-        repaint();
+        lastKnobVals_[i] = k.defaultVal;
+        repaintHudAndControl(k.bounds.expanded(12.0f));
         return;
     }
     if (modWheelSlotRect().expanded(8.0f, 4.0f).contains(e.position)) {
@@ -1736,14 +2104,17 @@ void NordLead1Panel::mouseDoubleClick(const juce::MouseEvent& e) {
 void NordLead1Panel::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) {
     if (!scrollWheelEnabled_ || draggingKnob_ >= 0)
         return;
-    for (const auto& k : knobs_) {
+    for (size_t i = 0; i < knobs_.size(); ++i) {
+        const auto& k = knobs_[i];
         if (!k.bounds.expanded(5.0f).contains(e.position)) continue;
         float cur = (k.ccEntry != nullptr || k.rawPtr != nullptr)
             ? MidiCcMapping::valueForEntry(k.ccEntry, k.rawPtr)
             : k.defaultVal;
         const float step = e.mods.isShiftDown() ? 0.01f : 0.04f;
-        proc_.uiSetKnobAdc(k.adcCh, std::clamp(cur + (wheel.deltaY > 0 ? step : -step), 0.0f, 1.0f));
-        repaint();
+        const float nv = std::clamp(cur + (wheel.deltaY > 0 ? step : -step), 0.0f, 1.0f);
+        proc_.uiSetKnobAdc(k.adcCh, nv);
+        lastKnobVals_[i] = nv;
+        repaintHudAndControl(k.bounds.expanded(12.0f));
         return;
     }
     if (modWheelSlotRect().expanded(8.0f, 4.0f).contains(e.position)) {
