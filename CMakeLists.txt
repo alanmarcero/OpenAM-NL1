@@ -172,6 +172,9 @@ if(NL1_BUILD_PLUGIN)
             juce::juce_audio_utils
             juce::juce_gui_extra
             juce::juce_recommended_config_flags)
+        if(MSVC)
+            target_link_options(OpenAMNL1Shot PRIVATE /STACK:16777216)
+        endif()
         add_test(NAME nl1_ui_suite_checks COMMAND OpenAMNL1Shot --verify-ui)
         file(GLOB NL1_UI_ROMS "${CMAKE_CURRENT_SOURCE_DIR}/roms/*.bin" "${CMAKE_CURRENT_SOURCE_DIR}/roms/*.rom")
         if(NL1_UI_ROMS)
