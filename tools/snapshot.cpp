@@ -892,6 +892,9 @@ int runUiInteractionChecks() {
 } // namespace
 
 int main(int argc, char** argv) {
+#if JUCE_LINUX
+    juce::JUCEApplicationBase::createInstance = []() -> juce::JUCEApplicationBase* { return nullptr; };
+#endif
     juce::ScopedJuceInitialiser_GUI gui;
     juce::String outPath = "docs/screenshots/preview.png";
     bool forceNoRom = false;
