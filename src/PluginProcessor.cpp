@@ -42,11 +42,33 @@ void seedBlankUserEepromLocked(nl1::NordLead1Board& board, bool turbo) {
     const size_t count = totalBytes / kNl1ProgFrameBytes;
     if (raw == nullptr || count == 0) return;
 
-    std::vector<uint8_t> bank(raw, raw + count * kNl1ProgFrameBytes);
     const uint8_t globalCh = uint8_t(ee[2006] & 0x0Fu);
+    static std::mutex sSeedCacheMutex;
+    static std::array<bool, 16> sSeedCached{};
+    static std::array<std::array<uint8_t, kNl1UserEepromBytes>, 16> sSeedUserBytes{};
+    {
+        std::lock_guard<std::mutex> lk(sSeedCacheMutex);
+        if (sSeedCached[globalCh]) {
+            auto merged = ee;
+            std::copy(sSeedUserBytes[globalCh].begin(), sSeedUserBytes[globalCh].end(), merged.begin());
+            board.eeprom().loadData(merged.data(), merged.size());
+            return;
+        }
+    }
+
+    std::vector<uint8_t> bank(raw, raw + count * kNl1ProgFrameBytes);
     for (size_t i = 0; i < count; ++i)
         bank[i * kNl1ProgFrameBytes + 2] = globalCh;
     streamSysexLocked(board, bank.data(), bank.size(), turbo);
+
+    const auto& seeded = board.eeprom().data();
+    const bool allPopulated = std::any_of(seeded.begin(), seeded.begin() + 50, [](uint8_t b) { return b != 0xFFu; })
+                           && std::any_of(seeded.begin() + 39 * 50, seeded.begin() + kNl1UserEepromBytes, [](uint8_t b) { return b != 0xFFu; });
+    if (allPopulated) {
+        std::lock_guard<std::mutex> lk(sSeedCacheMutex);
+        std::copy(seeded.begin(), seeded.begin() + kNl1UserEepromBytes, sSeedUserBytes[globalCh].begin());
+        sSeedCached[globalCh] = true;
+    }
 }
 
 const juce::StringArray& bundledBankANames() {
@@ -267,7 +289,9 @@ OpenAmNl1Processor::OpenAmNl1Processor()
     postFx_.prepare(currentSampleRate_);
     refreshAudioThreadSettings();
 
-    if (!autoDiscoverAndLoadRom(false)) {
+    const bool hasSavedSession = (wrapperType != wrapperType_Undefined)
+        && lastSession_.storageFile().existsAsFile();
+    if (!autoDiscoverAndLoadRom(false, !hasSavedSession)) {
         publishUiSnapshot();
     }
 
@@ -286,6 +310,8 @@ OpenAmNl1Processor::OpenAmNl1Processor()
     if (!stateRestored_ && board_ && board_->hasRom()) {
         const bool turbo = getExtendedSettings().rt.turboMidi;
         const juce::ScopedLock sl(boardLock_);
+        if (!board_->isDspAudioActive())
+            board_->fastBoot();
         seedBlankUserEepromLocked(*board_, turbo);
         currentProgram_.store(kDefaultFactoryProgram, std::memory_order_relaxed);
         activeBundledSlot_.store(-1, std::memory_order_relaxed);
@@ -347,7 +373,7 @@ void OpenAmNl1Processor::pushAllParametersToBoardLocked() {
 
 bool OpenAmNl1Processor::loadRomBytesInternal(const uint8_t* data, size_t len,
                                               const juce::String& label, const juce::File& sourceFile,
-                                              bool loadDefaultPatch) {
+                                              bool loadDefaultPatch, bool bootNow) {
     if (!looksLikeNordLead1Rom(data, len)) return false;
 
     const juce::String sha = suite::sha256Hex(data, len);
@@ -371,16 +397,20 @@ bool OpenAmNl1Processor::loadRomBytesInternal(const uint8_t* data, size_t len,
         activeTapCount_ = 0;
         uiButtonMaskShadow_.store(0u, std::memory_order_release);
         board_->setButtonMask(0);
-        board_->fastBoot();
-        if (loadDefaultPatch) {
-            seedBlankUserEepromLocked(*board_, getExtendedSettings().rt.turboMidi);
-        }
-        pushAllParametersToBoardLocked();
-        if (loadDefaultPatch) {
-            currentProgram_.store(kDefaultFactoryProgram, std::memory_order_relaxed);
-            board_->advanceMs(15.0);
-            board_->sendMidiProgramChange(0, uint8_t(kDefaultFactoryProgram));
-            board_->advanceMs(35.0);
+        if (bootNow) {
+            board_->fastBoot();
+            if (loadDefaultPatch) {
+                seedBlankUserEepromLocked(*board_, getExtendedSettings().rt.turboMidi);
+            }
+            pushAllParametersToBoardLocked();
+            if (loadDefaultPatch) {
+                currentProgram_.store(kDefaultFactoryProgram, std::memory_order_relaxed);
+                board_->advanceMs(15.0);
+                board_->sendMidiProgramChange(0, uint8_t(kDefaultFactoryProgram));
+                board_->advanceMs(35.0);
+            }
+        } else {
+            pushAllParametersToBoardLocked();
         }
         midiOutFramer_.reset();
         {
@@ -399,11 +429,11 @@ bool OpenAmNl1Processor::loadRomBytesInternal(const uint8_t* data, size_t len,
     return true;
 }
 
-bool OpenAmNl1Processor::loadRomFile(const juce::File& file, bool loadDefaultPatch) {
+bool OpenAmNl1Processor::loadRomFile(const juce::File& file, bool loadDefaultPatch, bool bootNow) {
     std::vector<uint8_t> bytes;
     juce::String label;
     if (!extractRomFromFile(file, bytes, label)) return false;
-    return loadRomBytesInternal(bytes.data(), bytes.size(), label, file, loadDefaultPatch);
+    return loadRomBytesInternal(bytes.data(), bytes.size(), label, file, loadDefaultPatch, bootNow);
 }
 
 bool OpenAmNl1Processor::loadRomMemory(const uint8_t* data, size_t len, const juce::String& label) {
@@ -430,7 +460,7 @@ juce::File OpenAmNl1Processor::readLastRomPath() const {
     return s.isNotEmpty() ? juce::File(s) : juce::File();
 }
 
-bool OpenAmNl1Processor::autoDiscoverAndLoadRom(bool loadDefaultPatch) {
+bool OpenAmNl1Processor::autoDiscoverAndLoadRom(bool loadDefaultPatch, bool bootNow) {
     std::vector<juce::File> searchDirs;
     auto exeDir = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
     auto cwdDir = juce::File::getCurrentWorkingDirectory();
@@ -438,7 +468,7 @@ bool OpenAmNl1Processor::autoDiscoverAndLoadRom(bool loadDefaultPatch) {
     auto dlDir  = juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("Downloads");
 
     auto saved = readLastRomPath();
-    if (saved.existsAsFile() && loadRomFile(saved, loadDefaultPatch)) return true;
+    if (saved.existsAsFile() && loadRomFile(saved, loadDefaultPatch, bootNow)) return true;
 
     searchDirs.push_back(cwdDir.getChildFile("roms"));
     searchDirs.push_back(exeDir.getChildFile("roms"));
@@ -449,13 +479,13 @@ bool OpenAmNl1Processor::autoDiscoverAndLoadRom(bool loadDefaultPatch) {
     for (const auto& dir : searchDirs) {
         if (!dir.isDirectory()) continue;
         for (const auto& f : dir.findChildFiles(juce::File::findFiles, false, "*.bin;*.rom;*.zip")) {
-            if (loadRomFile(f, loadDefaultPatch)) return true;
+            if (loadRomFile(f, loadDefaultPatch, bootNow)) return true;
         }
     }
 
     if (dlDir.isDirectory()) {
         for (const auto& f : dlDir.findChildFiles(juce::File::findFiles, false, "*Nord*Lead*1*.*")) {
-            if (loadRomFile(f, loadDefaultPatch)) return true;
+            if (loadRomFile(f, loadDefaultPatch, bootNow)) return true;
         }
     }
     return false;
@@ -1413,9 +1443,9 @@ void OpenAmNl1Processor::setStateInformation(const void* data, int sizeInBytes) 
             }
         }
 
-        // Load ROM on cold project load WITHOUT early-returning before restoring EEPROM, program & live edit buffer!
+        // Load ROM bytes on cold project load without booting twice before restoring EEPROM & program.
         if (savedRom.isNotEmpty() && (!board_ || !board_->hasRom())) {
-            loadRomFile(juce::File(savedRom), false);
+            loadRomFile(juce::File(savedRom), false, false);
         }
 
         bool hasRom = false;

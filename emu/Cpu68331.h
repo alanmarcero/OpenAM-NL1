@@ -18,6 +18,11 @@ public:
         void (*write8)(void* ctx, uint32_t addr, uint8_t val) = nullptr;
         void (*write16)(void* ctx, uint32_t addr, uint16_t val) = nullptr;
         void (*write32)(void* ctx, uint32_t addr, uint32_t val) = nullptr;
+        const uint8_t* fastRom = nullptr;
+        uint32_t fastRomSize = 0;
+        uint8_t* fastRam = nullptr;
+        uint32_t fastRamBase = 0;
+        uint32_t fastRamSize = 0;
     };
 
     // Status Register bits
@@ -62,13 +67,65 @@ public:
 private:
     Bus bus_{};
 
-    // Memory helpers (24-bit external address bus on MC68331)
-    inline uint8_t  r8(uint32_t addr) const  { return bus_.read8(bus_.ctx, addr & 0x00FFFFFFu); }
-    inline uint16_t r16(uint32_t addr) const { return bus_.read16(bus_.ctx, addr & 0x00FFFFFFu); }
-    inline uint32_t r32(uint32_t addr) const { return bus_.read32(bus_.ctx, addr & 0x00FFFFFFu); }
-    inline void w8(uint32_t addr, uint8_t v)   { bus_.write8(bus_.ctx, addr & 0x00FFFFFFu, v); }
-    inline void w16(uint32_t addr, uint16_t v) { bus_.write16(bus_.ctx, addr & 0x00FFFFFFu, v); }
-    inline void w32(uint32_t addr, uint32_t v) { bus_.write32(bus_.ctx, addr & 0x00FFFFFFu, v); }
+    // Memory helpers (24-bit external address bus on MC68331, with direct ROM/SRAM fast paths)
+    inline uint8_t r8(uint32_t addr) const {
+        const uint32_t a = addr & 0x00FFFFFFu;
+        if (a < bus_.fastRomSize) return bus_.fastRom[a];
+        const uint32_t ro = a - bus_.fastRamBase;
+        if (ro < bus_.fastRamSize) return bus_.fastRam[ro];
+        return bus_.read8(bus_.ctx, a);
+    }
+    inline uint16_t r16(uint32_t addr) const {
+        const uint32_t a = addr & 0x00FFFFFFu;
+        if (a + 1u < bus_.fastRomSize)
+            return uint16_t((uint16_t(bus_.fastRom[a]) << 8) | bus_.fastRom[a + 1u]);
+        const uint32_t ro = a - bus_.fastRamBase;
+        if (ro < bus_.fastRamSize && ro + 1u < bus_.fastRamSize)
+            return uint16_t((uint16_t(bus_.fastRam[ro]) << 8) | bus_.fastRam[ro + 1u]);
+        return bus_.read16(bus_.ctx, a);
+    }
+    inline uint32_t r32(uint32_t addr) const {
+        const uint32_t a = addr & 0x00FFFFFFu;
+        if (a + 3u < bus_.fastRomSize) {
+            const uint8_t* p = bus_.fastRom + a;
+            return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
+        }
+        const uint32_t ro = a - bus_.fastRamBase;
+        if (ro < bus_.fastRamSize && ro + 3u < bus_.fastRamSize) {
+            const uint8_t* p = bus_.fastRam + ro;
+            return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
+        }
+        return bus_.read32(bus_.ctx, a);
+    }
+    inline void w8(uint32_t addr, uint8_t v) {
+        const uint32_t a = addr & 0x00FFFFFFu;
+        const uint32_t ro = a - bus_.fastRamBase;
+        if (ro < bus_.fastRamSize) { bus_.fastRam[ro] = v; return; }
+        bus_.write8(bus_.ctx, a, v);
+    }
+    inline void w16(uint32_t addr, uint16_t v) {
+        const uint32_t a = addr & 0x00FFFFFFu;
+        const uint32_t ro = a - bus_.fastRamBase;
+        if (ro < bus_.fastRamSize && ro + 1u < bus_.fastRamSize) {
+            bus_.fastRam[ro] = uint8_t(v >> 8);
+            bus_.fastRam[ro + 1u] = uint8_t(v);
+            return;
+        }
+        bus_.write16(bus_.ctx, a, v);
+    }
+    inline void w32(uint32_t addr, uint32_t v) {
+        const uint32_t a = addr & 0x00FFFFFFu;
+        const uint32_t ro = a - bus_.fastRamBase;
+        if (ro < bus_.fastRamSize && ro + 3u < bus_.fastRamSize) {
+            uint8_t* p = bus_.fastRam + ro;
+            p[0] = uint8_t(v >> 24);
+            p[1] = uint8_t(v >> 16);
+            p[2] = uint8_t(v >> 8);
+            p[3] = uint8_t(v);
+            return;
+        }
+        bus_.write32(bus_.ctx, a, v);
+    }
 
     inline uint16_t fetch16() {
         uint16_t v = r16(pc);

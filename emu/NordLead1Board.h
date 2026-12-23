@@ -217,6 +217,9 @@ private:
     double pitIrqCycleAccum_ = 0.0;
     double resamplePhase_ = 0.0;
     uint32_t cpuSubCounter_ = 0;
+    bool dspRunBlock_[3]{ true, true, true };
+    int32_t dspIdleL_[3]{};
+    int32_t dspIdleR_[3]{};
     // 12th-order Chebyshev Type II anti-aliasing reconstruction filter (native DSP rate -> host rate)
     static constexpr int kReconSections = 6;
     struct Bq2 {
@@ -226,14 +229,17 @@ private:
             const double y = b0 * x + z1;
             z1 = b1 * x - a1 * y + z2;
             z2 = b2 * x - a2 * y;
+            return y;
+        }
+        inline void flushDenormals() noexcept {
             if (z1 > -1e-24 && z1 < 1e-24) z1 = 0.0;
             if (z2 > -1e-24 && z2 < 1e-24) z2 = 0.0;
-            return y;
         }
     };
     Bq2 reconL_[kReconSections]{};
     Bq2 reconR_[kReconSections]{};
     bool reconActive_ = false;
+    bool reconMonoSynced_ = true;
     void updateReconFilter();
     // 4-point Hermite resampler history (stereo)
     float histL_[4]{};

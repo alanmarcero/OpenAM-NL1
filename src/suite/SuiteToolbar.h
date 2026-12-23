@@ -78,6 +78,7 @@ public:
     explicit SuiteToolbar(Callbacks cb, bool showMidiDrag = true, bool showPostFx = true, bool showKeyboardToggle = true)
         : cb_(std::move(cb)), showMidiDrag_(showMidiDrag), showPostFx_(showPostFx), showKbToggle_(showKeyboardToggle)
     {
+        setOpaque(true);
         auto styleBtn = [this](juce::TextButton &b, const juce::String &title, const juce::String &tip) {
             b.setTitle(title);
             b.setDescription(tip);
@@ -465,6 +466,8 @@ class HoverInfoBar final : public juce::Component
 {
 public:
     static constexpr int kBarHeight = 20;
+
+    HoverInfoBar() { setOpaque(true); }
 
     void setTheme(const ToolbarTheme &t)
     {
