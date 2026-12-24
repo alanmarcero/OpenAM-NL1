@@ -935,6 +935,47 @@ int runUiInteractionChecks() {
             }
         }
 
+        // An Output Trim step at a block boundary ramps instead of jumping
+        {
+            OpenAmNl1Processor trimA, trimB;
+            for (auto* p : { &trimA, &trimB }) {
+                p->setPlayConfigDetails(0, 2, 48000.0, 512);
+                p->prepareToPlay(48000.0, 512);
+                check(p->loadRomFile(juce::File(romPath)), "Output Trim check loads real NL1 ROM");
+                auto noLimiter = p->getExtendedSettings();
+                noLimiter.rt.limiterMode = 0;
+                p->applyExtendedSettings(noLimiter, false);
+            }
+            juce::AudioBuffer<float> bufA(2, 512), bufB(2, 512);
+            juce::MidiBuffer midiA, midiB;
+            midiA.addEvent(on(60), 0);
+            midiB.addEvent(on(60), 0);
+            float preStepDiff = 0.0f;
+            for (int i = 0; i < 25; ++i) {
+                if (i == 24) trimB.apvts().getParameter("output_trim")->setValueNotifyingHost(1.0f);
+                bufA.clear();
+                bufB.clear();
+                trimA.processBlock(bufA, midiA);
+                trimB.processBlock(bufB, midiB);
+                midiA.clear();
+                midiB.clear();
+                if (i < 24)
+                    for (int n = 0; n < 512; ++n) preStepDiff = std::max(preStepDiff, std::abs(bufA.getSample(0, n) - bufB.getSample(0, n)));
+            }
+            float stepRatio = 1.0f;
+            int loudSamples = 0;
+            for (int n = 0; n < 8; ++n) {
+                const float a = bufA.getSample(0, n);
+                if (std::abs(a) < 1.0e-3f) continue;
+                ++loudSamples;
+                stepRatio = std::max(stepRatio, std::abs(bufB.getSample(0, n) / a));
+            }
+            std::printf("  Output Trim 1.85 -> 3.0: pre-step diff %.2e, %d loud samples, first 8 samples change by %.3fx\n",
+                        preStepDiff, loudSamples, stepRatio);
+            check(preStepDiff == 0.0f && loudSamples >= 4 && stepRatio < 1.1f,
+                  "Output Trim step ramps over the first samples after a block boundary");
+        }
+
         // A note-off must still end its note after the channel filter or scale lock changes
         const auto unlocked = sp.getExtendedSettings();
         auto filtered = unlocked;

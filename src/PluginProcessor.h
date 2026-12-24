@@ -311,6 +311,7 @@ private:
     float peakHoldL_ = 0.0f;
     float peakHoldR_ = 0.0f;
     std::atomic<float> outputGainLinear_{ 1.85f };
+    juce::SmoothedValue<float> outputGainSmoothed_;
     uint64_t activeNotesLo_ = 0;
     uint64_t activeNotesHi_ = 0;
     std::array<uint64_t, 16> activeNotesChLo_{};
