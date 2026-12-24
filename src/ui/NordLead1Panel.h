@@ -81,6 +81,7 @@ private:
         juce::String label;
         juce::Point<float> pos;
         GlyphKind glyph = GlyphKind::None;
+        float labelWidth = 30.0f;
     };
 
     struct UtilBtn {
