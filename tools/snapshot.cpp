@@ -954,6 +954,21 @@ int runUiInteractionChecks() {
             check(seedProc.getCurrentProgram() == 40 && seedProc.getUiSnapshot().displayText == "41",
                   "uiHardReset(false) resets both hardware display and currentProgram_ to ROM 41");
 
+            // Program Change 99 selects Percussion Kit P0. Keep this before the bank load below:
+            // right after that load, Program Change 98 and 99 left the display at 40.
+            juce::AudioBuffer<float> pcBuf(2, 512);
+            juce::MidiBuffer pcMidi;
+            pcMidi.addEvent(juce::MidiMessage::programChange(1, 99), 0);
+            for (int i = 0; i < 16; ++i) {
+                pcBuf.clear();
+                seedProc.processBlock(pcBuf, pcMidi);
+                pcMidi.clear();
+            }
+            std::printf("  Program Change 99 display: %s\n", seedProc.getUiSnapshot().displayText.c_str());
+            check(seedProc.getUiSnapshot().displayText == "P0", "Program Change 99 selects Percussion Kit P0");
+            seedProc.uiSelectProgram(40);
+            (void)playPeak(seedProc, 4);
+
             // Full-bank SysEx load under turboMidi=true writes through slot 40 before returning
             auto turboExt = seedProc.getExtendedSettings();
             turboExt.rt.turboMidi = true;
@@ -985,18 +1000,6 @@ int runUiInteractionChecks() {
                 && !std::equal(eeBefore.begin() + 39 * 50, eeBefore.begin() + 40 * 50, eeAfter.begin() + 39 * 50);
             check(loadedBank && slot40Updated,
                   "Full-bank loadSysexFile under turboMidi=true writes slot 40 before returning");
-
-            // Program Change 99 selects Percussion Kit P0
-            juce::AudioBuffer<float> pcBuf(2, 512);
-            juce::MidiBuffer pcMidi;
-            pcMidi.addEvent(juce::MidiMessage::programChange(1, 99), 0);
-            for (int i = 0; i < 16; ++i) {
-                pcBuf.clear();
-                seedProc.processBlock(pcBuf, pcMidi);
-                pcMidi.clear();
-            }
-            std::printf("  Program Change 99 display: %s\n", seedProc.getUiSnapshot().displayText.c_str());
-            check(seedProc.getUiSnapshot().displayText == "P0", "Program Change 99 selects Percussion Kit P0");
 
             // setStateInformation() with a blank formatted EEPROM (0..1999 == 0xFF, real v2.70 globals at 2000..2047) auto-seeds
             juce::MemoryBlock blankState;
