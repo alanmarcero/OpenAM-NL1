@@ -408,9 +408,25 @@ void OpenAmNl1Editor::openExtendedSettingsOverlay() {
     cb.onSaveDefaults = [this]() { proc_.saveDefaultPreferences(); };
     cb.onSaveCcProfile = [this](const juce::File& f) { proc_.midiCc().saveProfile(f); };
     cb.onLoadCcProfile = [this](const juce::File& f) { proc_.midiCc().loadProfile(f); };
+    suite::ExtendedSettingsCapabilities caps;
+    caps.showQuality = false;
+    caps.showSafetyBuffer = false;
+    caps.showMulticore = false;
+    caps.showOpenGl = false;
+    caps.showAftertouchCurve = false;
+    caps.showPitchBendOverride = false;
+    caps.showSustainInvert = false;
+    caps.showMpe = false;
+    caps.showMacros = false;
+    caps.showTuningControls = false;
+    caps.showVoiceControls = false;
+    caps.showVintageDrift = false;
+    caps.showVoiceSpread = false;
+    caps.showAuthenticDac = false;
+    caps.showKeyboardToggle = false;
 
     settingsDialog_ = std::make_unique<suite::ExtendedSettingsDialog>(
-        proc_.getExtendedSettings(), &proc_.midiCc(), &proc_.mtsClient(), hwInfo, std::move(cb), "OpenAM-NL1");
+        proc_.getExtendedSettings(), &proc_.midiCc(), &proc_.mtsClient(), hwInfo, std::move(cb), "OpenAM-NL1", caps);
     settingsDialog_->setTheme(suite::ToolbarTheme::forTheme(uiTheme_, juce::Colour(0xFFC41E26)));
     addAndMakeVisible(*settingsDialog_);
     resized();

@@ -1024,6 +1024,14 @@ int runUiInteractionChecks() {
     check(dialogTexts.contains("Velocity Curve:") && dialogTexts.contains("Scale Lock:"), "Extended Settings lists controls NL1 reads");
     for (const char* dead : { "Load Scala (.scl)...", "Load Keyboard Map (.kbm)...", "Load AnaMark (.tun)...", "Reset to 12-TET" })
         check(!dialogTexts.contains(dead), (juce::String("Extended Settings hides a button with no callback: ") + dead).toRawUTF8());
+    for (const char* unread : { "Realtime Quality:", "Offline Render Quality:", "HW Safety Buffer:", "CPU Multicore Processing",
+                                "OpenGL UI Acceleration (restart editor)", "Aftertouch Curve:", "Pitch Bend Override:",
+                                "Invert Sustain Pedal Polarity (CC 64)", "Enable MPE (Per-Note Bend / Slide CC74 / Pressure)",
+                                "Assignable Macros (1-8):", "Master A4 (Hz):", "Fine Tune (cents):", "Polyphony Limit (0=Def):",
+                                "Vintage Drift:", "Stereo Voice Spread:", "Voice Steal Priority:", "Mono Note Priority:",
+                                "Authentic Hardware DAC Character", "Show On-Screen Keyboard" })
+        check(!dialogTexts.contains(unread), (juce::String("Extended Settings hides a control NL1 never reads: ") + unread).toRawUTF8());
+    check(!dialogTexts.joinIntoString("\n").contains("MTS-ESP"), "Extended Settings hides the MTS-ESP status NL1 never uses");
     ed->setSettingsOverlayVisible(false);
 
     std::printf("OpenAMNL1Shot --verify-ui: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
