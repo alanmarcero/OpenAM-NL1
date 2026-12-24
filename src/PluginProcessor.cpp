@@ -291,10 +291,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAmNl1Processor::createPa
 
 OpenAmNl1Processor::OpenAmNl1Processor()
     : AudioProcessor(BusesProperties()
-                         .withOutput("Output", juce::AudioChannelSet::stereo(), true)
-                         .withOutput("Slot B", juce::AudioChannelSet::stereo(), false)
-                         .withOutput("Slot C", juce::AudioChannelSet::stereo(), false)
-                         .withOutput("Slot D", juce::AudioChannelSet::stereo(), false)),
+                         .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       board_(std::make_unique<nl1::NordLead1Board>()),
       apvts_(*this, nullptr, "PARAMS", createParameterLayout()),
       midiCc_(apvts_) {
