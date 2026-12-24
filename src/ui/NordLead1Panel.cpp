@@ -2025,6 +2025,10 @@ void NordLead1Panel::mouseDown(const juce::MouseEvent& e) {
                 return;
             }
         }
+        for (const auto& ub : utilBtns_) {
+            if (ub.id == "mode_12v" && ub.bounds.contains(pt))
+                proc_.midiCc().showMenu("expansion_12v", *this, localAreaToGlobal(ub.bounds.getSmallestIntegerContainer()));
+        }
         return;
     }
     if (!e.mods.isLeftButtonDown()) return;

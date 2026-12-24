@@ -451,8 +451,10 @@ int runUiInteractionChecks() {
         panel.mouseUp(makeSyntheticMouse(&panel, pos, juce::ModifierKeys::rightButtonModifier));
     };
     const bool modeBeforeRightClick = proc.getUiSnapshot().expansion12Voice;
+    juce::PopupMenu::dismissAllActiveMenus();
     rightClickAt(modeBtn.getCentre());
     check(proc.getUiSnapshot().expansion12Voice == modeBeforeRightClick, "Right-click on mode_12v is ignored");
+    check(juce::PopupMenu::dismissAllActiveMenus(), "Right-click on mode_12v opens the 12V EXP menu");
     rightClickAt(shiftBtn.getCentre());
     check((proc.getUiSnapshot().buttonMask & shiftBit) == 0, "Right-click on SHIFT does not latch SHIFT");
     rightClickAt(storeBtn.getCentre());
