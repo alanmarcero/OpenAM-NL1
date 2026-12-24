@@ -630,6 +630,11 @@ int runUiInteractionChecks() {
                   && suite::LastSessionState::isPluginHelperProcessName("vst3plugintesthost")
                   && !suite::LastSessionState::isPluginHelperProcessName("reaper"),
               "Validators and test hosts do not write the last-session file");
+#if JUCE_MAC
+        suite::LastSessionState settingsProbe(pCold, "OpenAM-NL1");
+        check(settingsProbe.standaloneSettingsFile() == juce::File("~/Library/Application Support/OpenAM-NL1.settings"),
+              "Crash recovery checks the settings file the Standalone writes");
+#endif
 
         // Undo / Redo test
         pCold.recordUndoSnapshot();
