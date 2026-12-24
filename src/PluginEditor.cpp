@@ -307,7 +307,7 @@ void OpenAmNl1Editor::openPatchBrowserOverlay() {
                 });
         };
         cb.onExportSyx = [this]() {
-            fileChooser_ = std::make_unique<juce::FileChooser>("Export NL1 EEPROM SysEx (.syx)",
+            fileChooser_ = std::make_unique<juce::FileChooser>("Export NL1 Program Dumps (.syx)",
                 juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("OpenAM-NL1_Bank.syx"), "*.syx");
             juce::Component::SafePointer<OpenAmNl1Editor> safe(this);
             fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,

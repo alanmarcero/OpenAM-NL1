@@ -587,23 +587,31 @@ bool OpenAmNl1Processor::exportEepromDump(const juce::File& file) {
 }
 
 bool OpenAmNl1Processor::exportCurrentSysex(const juce::File& file) {
-    // Wrap 24C16 User EEPROM bank into Lead 1 SysEx container (F0 33 00 04 ... F7)
-    const juce::ScopedLock sl(boardLock_);
-    if (!board_) return false;
-    const auto& ee = board_->eeprom().data();
+    // Ask the firmware for a program dump of each User slot (Bank 1, programs 1-40).
     std::vector<uint8_t> syx;
-    syx.reserve(ee.size() * 2 + 8);
-    syx.push_back(0xF0);
-    syx.push_back(0x33); // Manufacturer ID
-    syx.push_back(0x00); // Channel 1
-    syx.push_back(0x04); // Lead 1 model ID
-    syx.push_back(0x01); // Bank dump marker
-    for (uint8_t b : ee) {
-        syx.push_back(uint8_t(b & 0x0Fu));
-        syx.push_back(uint8_t((b >> 4) & 0x0Fu));
+    boardSwapBusy_.store(true, std::memory_order_release);
+    {
+        const juce::ScopedLock sl(boardLock_);
+        if (board_ && board_->hasRom()) {
+            const uint8_t globalCh = uint8_t(board_->eeprom().data()[2006] & 0x0Fu);
+            for (uint8_t slot = 0; slot < 40; ++slot) {
+                const uint8_t request[] = { 0xF0, 0x33, globalCh, 0x04, 0x0B, slot, 0xF7 };
+                board_->sendMidiMessage(request, sizeof(request));
+                // Keep F0..F7 only. Messages after the dump stay queued for the host MIDI output.
+                std::vector<uint8_t> frame;
+                uint8_t b = 0;
+                for (int ms = 0; ms < 200 && (frame.empty() || frame.back() != 0xF7); ms += 5) {
+                    board_->advanceMs(5.0);
+                    while ((frame.empty() || frame.back() != 0xF7) && board_->popMidiOutByte(b))
+                        if (b == 0xF0 || !frame.empty()) frame.push_back(b);
+                }
+                if (frame.size() != kNl1ProgFrameBytes || frame[4] != 0x01 || frame[5] != slot) break;
+                syx.insert(syx.end(), frame.begin(), frame.end());
+            }
+        }
     }
-    syx.push_back(0xF7);
-    return file.replaceWithData(syx.data(), syx.size());
+    boardSwapBusy_.store(false, std::memory_order_release);
+    return syx.size() == 40 * kNl1ProgFrameBytes && file.replaceWithData(syx.data(), syx.size());
 }
 
 bool OpenAmNl1Processor::importPcmciaCard(const juce::File& file) {
