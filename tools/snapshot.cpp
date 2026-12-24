@@ -625,6 +625,11 @@ int runUiInteractionChecks() {
             check(std::fabs(psB.apvts().getRawParameterValue("amp_rel")->load() - 0.77f) < 0.01f,
                   "LastSessionState recalls knob edits across restart");
         }
+        check(suite::LastSessionState::isPluginHelperProcessName("auvaltool")
+                  && suite::LastSessionState::isPluginHelperProcessName("pluginval")
+                  && suite::LastSessionState::isPluginHelperProcessName("vst3plugintesthost")
+                  && !suite::LastSessionState::isPluginHelperProcessName("reaper"),
+              "Validators and test hosts do not write the last-session file");
 
         // Undo / Redo test
         pCold.recordUndoSnapshot();
