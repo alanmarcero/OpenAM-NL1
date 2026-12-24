@@ -664,6 +664,29 @@ int runUiInteractionChecks() {
         tmpDir.deleteRecursively();
     }
 
+    // 8b. SoftClip passes -6 dBFS unchanged and holds +6 dBFS at the -0.3 dB ceiling
+    {
+        suite::SafetyLimiter softClip;
+        softClip.prepare(48000.0);
+        softClip.setMode(suite::SafetyLimiter::Mode::SoftClip);
+        float maxDiff = 0.0f;
+        float maxLoud = 0.0f;
+        for (const float amp : { 0.5012f, 1.9953f }) { // -6 and +6 dBFS
+            std::vector<float> sine(4800);
+            for (size_t i = 0; i < sine.size(); ++i)
+                sine[i] = amp * float(std::sin(2.0 * juce::MathConstants<double>::pi * 1000.0 * double(i) / 48000.0));
+            auto out = sine;
+            softClip.process(out.data(), out.data(), int(out.size()));
+            for (size_t i = 0; i < out.size(); ++i) {
+                if (amp < 1.0f) maxDiff = std::max(maxDiff, std::fabs(out[i] - sine[i]));
+                else maxLoud = std::max(maxLoud, std::fabs(out[i]));
+            }
+        }
+        std::printf("  SoftClip: -6 dBFS max change %.6f, +6 dBFS peak %.6f\n", maxDiff, maxLoud);
+        check(maxDiff == 0.0f && maxLoud <= std::pow(10.0f, -0.3f / 20.0f) + 1.0e-6f,
+              "SoftClip is transparent at -6 dBFS and stays at the ceiling at +6 dBFS");
+    }
+
     // 9. Stuck notes on the real v2.70 firmware. ctest sets NL1_TEST_ROM when roms/ holds the EPROM.
     if (const char* romPath = std::getenv("NL1_TEST_ROM")) {
         OpenAmNl1Processor sp;
