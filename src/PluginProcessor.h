@@ -106,7 +106,8 @@ public:
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return true; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 4.0; }
+    // Amp release at maximum to -60 dB (418.5 s) + Post-FX delay at 1.9 s and 0.88 feedback to -60 dB (91.7 s).
+    double getTailLengthSeconds() const override { return 511.0; }
 
     int getNumPrograms() override { return 99; }
     int getCurrentProgram() override { return currentProgram_; }
