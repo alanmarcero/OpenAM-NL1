@@ -341,6 +341,28 @@ int runUiInteractionChecks() {
     check(panel.ledPositionForId(32).y < panel.ledPositionForId(31).y,
           "NL1 v2.70 Mod Wheel Dest LEDs: OSC 2 (32) above FM AMT (31)");
 
+    // The OSC 1+2 and ARP DOWN labels end before the arpeggiator bracket at x 191
+    {
+        juce::Image face(juce::Image::ARGB, 2 * nl1ui::NordLead1Panel::kLogicalW, 2 * nl1ui::NordLead1Panel::kLogicalH, true);
+        {
+            juce::Graphics g(face);
+            g.addTransform(juce::AffineTransform::scale(2.0f));
+            panel.paintEntireComponent(g, false);
+        }
+        const auto plate = face.getPixelAt(376, 214);
+        int inked = 0;
+        for (const auto rows : { juce::Range<int>(184, 198), juce::Range<int>(246, 262) })
+            for (int y = rows.getStart(); y < rows.getEnd(); ++y)
+                for (const int x : { 380, 381 }) {
+                    const auto c = face.getPixelAt(x, y);
+                    if (std::abs(c.getRed() - plate.getRed()) + std::abs(c.getGreen() - plate.getGreen())
+                            + std::abs(c.getBlue() - plate.getBlue()) > 48)
+                        ++inked;
+                }
+        std::printf("  label pixels at x 190-191: %d\n", inked);
+        check(inked == 0, "OSC 1+2 and ARP DOWN labels end before the arpeggiator bracket");
+    }
+
     const auto shiftBtn = panel.hwButtonBounds(OpenAmNl1Processor::BTN_SHIFT);
     const auto storeBtn = panel.hwButtonBounds(OpenAmNl1Processor::BTN_STORE);
     const auto morphBtn = panel.hwButtonBounds(OpenAmNl1Processor::BTN_MORPH_SET);

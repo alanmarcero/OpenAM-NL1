@@ -428,8 +428,9 @@ void NordLead1Panel::buildLayout() {
     auto button = [&](int bit, const char* label, float x, float y, float w = 30, float h = 17) {
         buttons_.push_back({ bit, label, { x, y, w, h } });
     };
-    auto lamp = [&](int id, float x, float y, const char* label = "", GlyphKind glyph = GlyphKind::None) {
-        leds_.push_back({ id, label, { x, y }, glyph });
+    auto lamp = [&](int id, float x, float y, const char* label = "", GlyphKind glyph = GlyphKind::None,
+                    float labelWidth = 30.0f) {
+        leds_.push_back({ id, label, { x, y }, glyph, labelWidth });
     };
 
     knob(Board::ADC_MASTER_LEVEL, "Master level", 46, 54, 0.92f);
@@ -451,10 +452,11 @@ void NordLead1Panel::buildLayout() {
 
     knob(Board::ADC_LFO2_RATE, "Rate", 95, 109, 0.45f);
     button(Button::BTN_LFO2_ARP_MODE, "LFO 2 / Arpeggiator", 138, 97, 16, 30);
-    lamp(10, 162, 97, "OSC 1+2");
+    // OSC 1+2 and ARP DOWN get 23 px so they end before the bracket at x 191.
+    lamp(10, 162, 97, "OSC 1+2", GlyphKind::None, 23.0f);
     lamp(11, 162, 107, "AMP");
     lamp(12, 162, 117, "ARP UP");
-    lamp(13, 162, 127, "ARP DOWN");
+    lamp(13, 162, 127, "ARP DOWN", GlyphKind::None, 23.0f);
     knob(Board::ADC_LFO2_AMT, "Amt / Arp range", 228, 109, 0.0f);
 
     knob(Board::ADC_MOD_ENV_ATK, "Attack", 95, 162, 0.05f);
@@ -1096,7 +1098,7 @@ void NordLead1Panel::drawSilkscreen(juce::Graphics& g) const {
         if (led.glyph != GlyphKind::None)
             drawGlyph(g, led.glyph, { led.pos.x + 6, led.pos.y - 4, 13, 8 });
         if (led.label.isEmpty()) continue;
-        fit(makeFont(tfCondBold_, 8.5f), led.label, 30);
+        fit(makeFont(tfCondBold_, 8.5f), led.label, led.labelWidth);
         g.setColour(pal::silk);
         g.drawText(led.label, juce::Rectangle<float>(led.pos.x + 5, led.pos.y - 5, 42, 10),
                    juce::Justification::centredLeft, false);
