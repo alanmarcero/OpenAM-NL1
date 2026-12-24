@@ -1989,7 +1989,7 @@ void NordLead1Panel::mouseExit(const juce::MouseEvent&) {
 void NordLead1Panel::showKnobContextMenu(int knobIndex) {
     if (knobIndex < 0 || knobIndex >= int(knobs_.size())) return;
     const auto& k = knobs_[size_t(knobIndex)];
-    proc_.midiCc().showMenu(k.paramId, *this);
+    proc_.midiCc().showMenu(k.paramId, *this, localAreaToGlobal(k.bounds.getSmallestIntegerContainer()));
 }
 
 void NordLead1Panel::mouseDown(const juce::MouseEvent& e) {
@@ -2021,7 +2021,7 @@ void NordLead1Panel::mouseDown(const juce::MouseEvent& e) {
                 return;
             }
             if (b.hwBit == kUnisonOnBtn) {
-                proc_.midiCc().showMenu("openam_unison_on", *this);
+                proc_.midiCc().showMenu("openam_unison_on", *this, localAreaToGlobal(b.bounds.getSmallestIntegerContainer()));
                 return;
             }
         }

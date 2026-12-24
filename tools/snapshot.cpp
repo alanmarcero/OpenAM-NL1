@@ -531,6 +531,16 @@ int runUiInteractionChecks() {
         }
     }
 
+    // 7k. A knob's menu opens at the knob, not at the panel edge
+    juce::PopupMenu::dismissAllActiveMenus();
+    rightClickAt({ 334.0f, 65.0f });
+    auto& desktop = juce::Desktop::getInstance();
+    const auto* knobMenu = desktop.getNumComponents() > 0 ? desktop.getComponent(desktop.getNumComponents() - 1) : nullptr;
+    const auto knobScreen = panel.localPointToGlobal(juce::Point<float>(334.0f, 65.0f));
+    std::printf("  knob menu x %d, knob x %.0f\n", knobMenu != nullptr ? knobMenu->getScreenX() : -1, knobScreen.x);
+    check(knobMenu != nullptr && std::abs(float(knobMenu->getScreenX()) - knobScreen.x) < 40.0f, "Knob menu opens at the knob");
+    juce::PopupMenu::dismissAllActiveMenus();
+
     // 8. Phase 0/1/2/3 Regression Tests: Cold/Warm State Restore + Live Edit-Buffer Recall +
     //    Program Index Recall + ROM SHA-256/CRC32 + MidiOutFramer + LastSessionState + ExtendedSettings + Undo/A-B
     {
