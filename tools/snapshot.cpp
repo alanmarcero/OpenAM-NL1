@@ -79,6 +79,15 @@ juce::MouseEvent makeSyntheticMouse(juce::Component* comp, juce::Point<float> po
                             juce::Time::getCurrentTime(), 1, false);
 }
 
+void collectTexts(juce::Component& c, juce::StringArray& out) {
+    if (auto* b = dynamic_cast<juce::Button*>(&c)) out.add(b->getButtonText());
+    if (auto* l = dynamic_cast<juce::Label*>(&c)) out.add(l->getText());
+    if (auto* tabs = dynamic_cast<juce::TabbedComponent*>(&c))
+        for (int i = 0; i < tabs->getNumTabs(); ++i)
+            if (auto* page = tabs->getTabContentComponent(i)) collectTexts(*page, out);
+    for (auto* child : c.getChildren()) collectTexts(*child, out);
+}
+
 std::vector<uint8_t> buildShiftComboProbeRom() {
     std::vector<uint8_t> rom(nl1::NordLead1Board::kRomSize, 0xFF);
     auto w16 = [&](uint32_t addr, uint16_t v) {
@@ -1007,6 +1016,15 @@ int runUiInteractionChecks() {
                   "ROM 41 + 6v AnalogUnisonEnsemble release fades smoothly through -55..-80 dB to silence");
         }
     }
+
+    // Extended Settings shows only controls that work in NL1
+    ed->setSettingsOverlayVisible(true);
+    juce::StringArray dialogTexts;
+    collectTexts(*ed, dialogTexts);
+    check(dialogTexts.contains("Velocity Curve:") && dialogTexts.contains("Scale Lock:"), "Extended Settings lists controls NL1 reads");
+    for (const char* dead : { "Load Scala (.scl)...", "Load Keyboard Map (.kbm)...", "Load AnaMark (.tun)...", "Reset to 12-TET" })
+        check(!dialogTexts.contains(dead), (juce::String("Extended Settings hides a button with no callback: ") + dead).toRawUTF8());
+    ed->setSettingsOverlayVisible(false);
 
     std::printf("OpenAMNL1Shot --verify-ui: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;
