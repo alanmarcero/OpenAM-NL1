@@ -924,8 +924,9 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
         if (msg.isProgramChange()) {
             if (rtSettingsAudio_.ignoreProgramChange)
                 continue;
-            const int pc = std::clamp(msg.getProgramChangeNumber(), 0, 98);
-            currentProgram_.store(pc, std::memory_order_relaxed);
+            // The firmware selects Percussion Kits P0-P9 on Program Change 99-108.
+            const int pc = msg.getProgramChangeNumber();
+            currentProgram_.store(std::min(pc, 98), std::memory_order_relaxed);
             activeBundledSlot_.store(-1, std::memory_order_relaxed);
             midiCc_.clearPerformance();
             board_->sendMidiProgramChange(0, uint8_t(pc));
