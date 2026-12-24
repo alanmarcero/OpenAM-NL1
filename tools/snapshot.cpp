@@ -209,6 +209,8 @@ int runUiInteractionChecks() {
             }
         }
         check(toolbarPatchText == "ROM 41  v", "Editor toolbar shows ROM 41 immediately on ROM startup");
+        std::printf("  Startup LED display: %s\n", proc.getUiSnapshot().displayText.c_str());
+        check(proc.getUiSnapshot().displayText == "41", "LED display shows 41 immediately on ROM startup");
     } else {
         check(proc.currentPatchUri() == "nl1_hw::0" && !proc.isPatchDirty(),
               "No-ROM startup stays safely on hardware slot 0");

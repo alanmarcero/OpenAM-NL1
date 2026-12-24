@@ -71,6 +71,13 @@ void seedBlankUserEepromLocked(nl1::NordLead1Board& board, bool turbo) {
     }
 }
 
+// After a streamed bank, v2.70 takes a Program Change about 1.1 s late.
+void waitForProgramDisplayLocked(nl1::NordLead1Board& board, int program) {
+    const auto shown = juce::String(program + 1).paddedLeft(' ', 2).toStdString();
+    for (int ms = 0; ms < 2000 && board.getDisplayText() != shown; ms += 10)
+        board.advanceMs(10.0);
+}
+
 const juce::StringArray& bundledBankANames() {
     static const juce::StringArray names = []() {
         auto lines = juce::StringArray::fromLines(
@@ -353,6 +360,7 @@ OpenAmNl1Processor::OpenAmNl1Processor()
         board_->advanceMs(15.0);
         board_->sendMidiProgramChange(0, uint8_t(kDefaultFactoryProgram));
         board_->advanceMs(35.0);
+        waitForProgramDisplayLocked(*board_, kDefaultFactoryProgram);
         publishUiSnapshot();
     }
     if (juce::MessageManager::getInstanceWithoutCreating() != nullptr)
@@ -443,6 +451,7 @@ bool OpenAmNl1Processor::loadRomBytesInternal(const uint8_t* data, size_t len,
                 board_->advanceMs(15.0);
                 board_->sendMidiProgramChange(0, uint8_t(kDefaultFactoryProgram));
                 board_->advanceMs(35.0);
+                waitForProgramDisplayLocked(*board_, kDefaultFactoryProgram);
             }
         } else {
             pushAllParametersToBoardLocked();
