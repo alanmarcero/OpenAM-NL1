@@ -723,8 +723,8 @@ int runUiInteractionChecks() {
 
         // SysEx export + LastSessionState persistence
         const auto syxOut = tmpDir.getChildFile("export.syx");
-        check(pCold.exportCurrentSysex(syxOut) && syxOut.existsAsFile() && syxOut.getSize() > 100,
-              "NL1 SysEx export produces valid .syx dump");
+        check(!pCold.exportCurrentSysex(syxOut) && !syxOut.existsAsFile(),
+              "SysEx export writes no file when the firmware sends no program dump");
 
         const auto sessFile = tmpDir.getChildFile("last-session.bin");
         {
@@ -1032,6 +1032,24 @@ int runUiInteractionChecks() {
                 && !std::equal(eeBefore.begin() + 39 * 50, eeBefore.begin() + 40 * 50, eeAfter.begin() + 39 * 50);
             check(loadedBank && slot40Updated,
                   "Full-bank loadSysexFile under turboMidi=true writes slot 40 before returning");
+
+            // SysEx export writes one 139-byte program dump per User slot, and loading it back changes nothing
+            const auto dumpFile = juce::File::createTempFile(".syx");
+            juce::MemoryBlock dumpMb;
+            const bool dumped = seedProc.exportCurrentSysex(dumpFile) && dumpFile.loadFileAsData(dumpMb);
+            bool framesOk = dumped && dumpMb.getSize() == 40 * 139;
+            for (size_t s = 0; framesOk && s < 40; ++s) {
+                const auto* f = static_cast<const uint8_t*>(dumpMb.getData()) + s * 139;
+                framesOk = f[0] == 0xF0 && f[1] == 0x33 && f[3] == 0x04 && f[4] == 0x01 && f[5] == s && f[138] == 0xF7;
+            }
+            std::printf("  SysEx export: %zu bytes\n", dumpMb.getSize());
+            check(framesOk, "SysEx export writes 40 program dumps (F0 33 ch 04 01 slot ... F7)");
+            const bool reloaded = framesOk && seedProc.loadSysexFile(dumpFile);
+            dumpFile.deleteFile();
+            const auto eeReloaded = readEeprom(seedProc);
+            check(reloaded && !eeAfter.empty() && eeReloaded.size() == eeAfter.size()
+                      && std::equal(eeAfter.begin(), eeAfter.begin() + 2000, eeReloaded.begin()),
+                  "Loading the exported program dumps leaves User EEPROM 01-40 unchanged");
 
             // setStateInformation() with a blank formatted EEPROM (0..1999 == 0xFF, real v2.70 globals at 2000..2047) auto-seeds
             juce::MemoryBlock blankState;
