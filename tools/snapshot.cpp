@@ -448,6 +448,18 @@ int runUiInteractionChecks() {
     panel.refreshSnapshot();
     check((proc.getUiSnapshot().buttonMask & shiftBit) == 0, "setStateInformation without ROM clears latched SHIFT");
 
+    // 7j. The Semitones readout spans the panel's +/-60 st
+    juce::String hoverValue;
+    const auto savedHoverInfo = panel.onHoverInfo;
+    panel.onHoverInfo = [&](const juce::String&, const juce::String& value, int, bool, bool, const juce::String&) { hoverValue = value; };
+    auto* semiParam = proc.apvts().getParameter("osc2_semi");
+    semiParam->setValueNotifyingHost(1.0f);
+    panel.mouseMove(makeSyntheticMouse(&panel, { 1.0f, 1.0f }));
+    panel.mouseMove(makeSyntheticMouse(&panel, { 334.0f, 65.0f }));
+    check(hoverValue == "+60 st", "Semitones readout reads +60 st at full scale");
+    semiParam->setValueNotifyingHost(0.5f);
+    panel.onHoverInfo = savedHoverInfo;
+
     // 7i. Real MC68331 CPU button-matrix polling verifies sample-accurate SHIFT + STORE ordering
     //     across 44.1k/2048, 48k/4096, 48k/512, and 11.025k/512 buffers
     const auto probeRom = buildShiftComboProbeRom();

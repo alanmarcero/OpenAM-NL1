@@ -1558,7 +1558,7 @@ juce::String NordLead1Panel::formatKnobValue(const KnobItem& k, float v) const {
     if (k.paramId == "openam_unison_spread")
         return juce::String(int(std::lround(v * 100.0f))) + "%";
     if (k.adcCh == nl1::NordLead1Board::ADC_OSC2_SEMI) {
-        const int st = int(std::lround((v - 0.5f) * 48.0f));
+        const int st = int(std::lround((v - 0.5f) * 120.0f));
         return (st > 0 ? "+" : "") + juce::String(st) + " st";
     }
     if (k.adcCh == nl1::NordLead1Board::ADC_OSC2_FINE) {
