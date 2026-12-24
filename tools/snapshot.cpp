@@ -1204,6 +1204,57 @@ int runUiInteractionChecks() {
             check(sustainRms > 0.02f && !hasCliff && deepTailWins >= 10 && tailPeak < 1.0e-4f,
                   "ROM 41 + 6v AnalogUnisonEnsemble release fades smoothly through -55..-80 dB to silence");
         }
+
+        // A chord with the amp release at maximum, through the Post-FX delay and reverb at their maximums,
+        // falls below -60 dBFS within the tail.
+        {
+            struct SlowTempo : juce::AudioPlayHead {
+                juce::Optional<PositionInfo> getPosition() const override {
+                    PositionInfo info;
+                    info.setBpm(30.0); // A half note at 30 BPM clamps the delay to its 1.9 s maximum.
+                    return info;
+                }
+            } slowTempo;
+            OpenAmNl1Processor tailProc;
+            tailProc.setPlayConfigDetails(0, 2, 48000.0, 4800);
+            tailProc.prepareToPlay(48000.0, 4800);
+            check(tailProc.loadRomFile(juce::File(romPath)), "Tail check loads real NL1 ROM");
+            tailProc.setPlayHead(&slowTempo);
+            tailProc.uiSetExpansion12Voice(false);
+            tailProc.uiSetKnobAdc(nl1::NordLead1Board::ADC_AMP_ATK, 0.0f);
+            tailProc.uiSetKnobAdc(nl1::NordLead1Board::ADC_AMP_SUS, 1.0f);
+            tailProc.uiSetKnobAdc(nl1::NordLead1Board::ADC_AMP_REL, 1.0f);
+            auto maxRing = tailProc.getExtendedSettings();
+            auto& fx = maxRing.rt.postFx;
+            fx.enabled = fx.delayOn = fx.delaySync = fx.reverbOn = true;
+            fx.delayDiv = 5;
+            fx.delayFeedback = 0.88f;
+            fx.delayDamp = fx.reverbDamp = 0.0f;
+            fx.delayMix = fx.reverbMix = 1.0f;
+            fx.reverbSize = 0.95f;
+            tailProc.applyExtendedSettings(maxRing, false);
+            juce::AudioBuffer<float> tb(2, 4800);
+            juce::MidiBuffer tm;
+            auto blockPeak = [&] {
+                tb.clear();
+                tailProc.processBlock(tb, tm);
+                tm.clear();
+                return std::max(tb.getMagnitude(0, 0, 4800), tb.getMagnitude(1, 0, 4800));
+            };
+            const int chord[] = { 36, 43, 48, 52 };
+            for (int n : chord) tm.addEvent(juce::MidiMessage::noteOn(1, n, uint8_t(127)), 0);
+            float notePeak = 0.0f;
+            for (int i = 0; i < 20; ++i) notePeak = std::max(notePeak, blockPeak());
+            for (int n : chord) tm.addEvent(off(n), 0);
+            const double tail = tailProc.getTailLengthSeconds();
+            int lastLoud = -1;
+            for (int i = 0; i < int((tail + 10.0) * 10.0); ++i)
+                if (blockPeak() >= 1.0e-3f) lastLoud = i;
+            const double ring = (lastLoud + 1) * 0.1;
+            std::printf("  tail: chord peak %.1f dBFS, output falls below -60 dBFS %.1f s after note-off; tail %.0f s\n",
+                        20.0f * std::log10(std::max(notePeak, 1.0e-9f)), ring, tail);
+            check(ring < tail, "The longest amp release through the Post-FX rack at maximum ends within the tail");
+        }
     }
 
     // Extended Settings shows only controls that work in NL1
