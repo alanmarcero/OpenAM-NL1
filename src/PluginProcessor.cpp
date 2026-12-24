@@ -627,6 +627,8 @@ void OpenAmNl1Processor::prepareToPlay(double sampleRate, int) {
     analogUnison_.prepare(currentSampleRate_);
     safetyLimiter_.prepare(currentSampleRate_);
     postFx_.prepare(currentSampleRate_);
+    outputGainSmoothed_.reset(currentSampleRate_, 0.02);
+    outputGainSmoothed_.setCurrentAndTargetValue(outputGainLinear_.load(std::memory_order_relaxed));
     refreshAudioThreadSettings();
     setLatencySamples(safetyLimiter_.latencySamples());
     midiOutFramer_.reset();
@@ -996,8 +998,9 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
         renderSegment(numSamples);
 
     // Output gain staging + Analog Unison Ensemble + Optional Post-FX Rack + Safety Limiter
-    const float gain = outputGainLinear_.load(std::memory_order_relaxed);
+    outputGainSmoothed_.setTargetValue(outputGainLinear_.load(std::memory_order_relaxed));
     for (int i = 0; i < numSamples; ++i) {
+        const float gain = outputGainSmoothed_.getNextValue();
         outL[i] *= gain;
         if (outR != outL) outR[i] *= gain;
     }
