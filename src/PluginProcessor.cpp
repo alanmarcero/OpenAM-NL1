@@ -1490,6 +1490,10 @@ void OpenAmNl1Processor::setStateInformation(const void* data, int sizeInBytes) 
             if (auto lockNode = apvtsTree.getChildWithName("LockedParams"); lockNode.isValid())
                 apvtsTree.removeChild(lockNode, nullptr);
             apvts_.replaceState(apvtsTree);
+            // replaceState keeps a raw bool value that snaps to the saved value. Snap it here.
+            for (auto* param : getParameters())
+                if (auto* boolParam = dynamic_cast<juce::AudioParameterBool*>(param))
+                    param->setValue(boolParam->get() ? 1.0f : 0.0f);
             if (prevLock) {
                 if (masterLevelParam != nullptr)
                     masterLevelParam->setValueNotifyingHost(prevMasterLevelNorm);
