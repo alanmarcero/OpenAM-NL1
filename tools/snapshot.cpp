@@ -71,6 +71,13 @@ OpenAmNl1Processor::UiSnapshot makeDemoProgram41Snapshot(bool mode4v, float pitc
     return s;
 }
 
+juce::Button* findButtonByTitle(juce::Component& c, const juce::String& title) {
+    if (auto* b = dynamic_cast<juce::Button*>(&c); b != nullptr && b->getTitle() == title) return b;
+    for (auto* child : c.getChildren())
+        if (auto* found = findButtonByTitle(*child, title)) return found;
+    return nullptr;
+}
+
 juce::MouseEvent makeSyntheticMouse(juce::Component* comp, juce::Point<float> pos,
                                     juce::ModifierKeys mods = juce::ModifierKeys::leftButtonModifier) {
     auto src = juce::Desktop::getInstance().getMainMouseSource();
@@ -308,6 +315,21 @@ int runUiInteractionChecks() {
     panel.mouseUp(makeSyntheticMouse(&panel, s75.getCentre()));
     const int expectedW = int(std::lround(nl1ui::NordLead1Panel::kLogicalW * 0.75f));
     check(std::abs(ed->getWidth() - expectedW) <= 2, "scale75 resizes editor width cleanly");
+
+    // 6b. The LIM button lights only while the safety limiter is on
+    auto* limBtn = findButtonByTitle(*ed, "Safety Limiter");
+    auto* prevBtn = findButtonByTitle(*ed, "Previous Patch");
+    check(limBtn != nullptr && prevBtn != nullptr, "Toolbar has the LIM and Previous Patch buttons");
+    if (limBtn != nullptr && prevBtn != nullptr) {
+        const auto unlit = prevBtn->findColour(juce::TextButton::buttonColourId);
+        const auto startText = limBtn->getButtonText();
+        while (limBtn->getButtonText() != "LIM:-") limBtn->onClick();
+        const bool offUnlit = limBtn->findColour(juce::TextButton::buttonColourId) == unlit;
+        limBtn->onClick();
+        const bool softLit = limBtn->findColour(juce::TextButton::buttonColourId) != unlit;
+        while (limBtn->getButtonText() != startText) limBtn->onClick();
+        check(offUnlit && softLit, "LIM button colour follows the limiter mode");
+    }
 
     // 7. Single-mouse SHIFT & MORPH latching, SHIFT + button combos, v2.70 bit/LED regression checks, and focusLost release
     check(OpenAmNl1Processor::BTN_SHIFT == 7 && OpenAmNl1Processor::BTN_MORPH_SET == 16
