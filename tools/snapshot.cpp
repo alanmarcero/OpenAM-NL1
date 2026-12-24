@@ -371,8 +371,9 @@ int runUiInteractionChecks() {
             for (int y = rows.getStart(); y < rows.getEnd(); ++y)
                 for (const int x : { 380, 381 }) {
                     const auto c = face.getPixelAt(x, y);
+                    // The plate grain differs by up to about 65; label ink by 200 or more.
                     if (std::abs(c.getRed() - plate.getRed()) + std::abs(c.getGreen() - plate.getGreen())
-                            + std::abs(c.getBlue() - plate.getBlue()) > 48)
+                            + std::abs(c.getBlue() - plate.getBlue()) > 140)
                         ++inked;
                 }
         std::printf("  label pixels at x 190-191: %d\n", inked);
