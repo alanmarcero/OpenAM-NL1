@@ -331,6 +331,22 @@ int runUiInteractionChecks() {
         check(offUnlit && softLit, "LIM button colour follows the limiter mode");
     }
 
+    // 6c. "A>B" fits its button in Verdana, a wide default font
+    auto* abCopy = dynamic_cast<juce::TextButton*>(findButtonByTitle(*ed, "Copy A/B"));
+    check(abCopy != nullptr, "Toolbar has the Copy A/B button");
+    if (abCopy != nullptr) {
+        const auto font = abCopy->getLookAndFeel().getTextButtonFont(*abCopy, abCopy->getHeight());
+        const juce::Font verdana(juce::FontOptions("Verdana", font.getHeight(), juce::Font::plain).withMetricsKind(font.getMetricsKind()));
+        // Same indent as LookAndFeel_V2::drawButtonText.
+        const int indent = std::min(juce::roundToInt(font.getHeight() * 0.6f),
+                                    2 + std::min(abCopy->getWidth(), abCopy->getHeight()) / 2 / 2);
+        const int textW = abCopy->getWidth() - 2 * indent;
+        const float neededW = juce::GlyphArrangement::getStringWidth(verdana, "A>B")
+                            * juce::Font::getDefaultMinimumHorizontalScaleFactor();
+        std::printf("  A>B needs %.1f px, button text area %d px\n", neededW, textW);
+        check(neededW <= float(textW), "A>B fits its toolbar button without truncation");
+    }
+
     // 7. Single-mouse SHIFT & MORPH latching, SHIFT + button combos, v2.70 bit/LED regression checks, and focusLost release
     check(OpenAmNl1Processor::BTN_SHIFT == 7 && OpenAmNl1Processor::BTN_MORPH_SET == 16
               && OpenAmNl1Processor::BTN_MORPH_CLEAR == 24,
