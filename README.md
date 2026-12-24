@@ -1,6 +1,6 @@
 # OpenAM-NL1
 
-Hardware-level emulator of the 1995 Lead 1 virtual analog synthesizer, packaged as a VST3, AU, LV2, and Standalone instrument. It executes a genuine Lead 1 v2.70 EPROM on an emulated Motorola MC68331 microcontroller at 16.777216 MHz, streaming real-time synthesis parameters over the HI08 host bus to 1x (4-Voice Stock) or 3x (12-Voice Expansion Board) Motorola DSP56002 24-bit fixed-point DSPs chained over SSI at 98,304 Hz.
+Hardware-level emulator of the 1995 Lead 1 virtual analog synthesizer, packaged as a VST3, AU, CLAP, LV2, and Standalone instrument. It executes a genuine Lead 1 v2.70 EPROM on an emulated Motorola MC68331 microcontroller at 16.777216 MHz, streaming real-time synthesis parameters over the HI08 host bus to 1x (4-Voice Stock) or 3x (12-Voice Expansion Board) Motorola DSP56002 24-bit fixed-point DSPs chained over SSI at 98,304 Hz.
 
 Independent hardware preservation project: unaffiliated with or endorsed by any original hardware manufacturer.
 
@@ -65,7 +65,7 @@ OpenAM-NL1 embeds **Alan M Bank A** (`presets/Alan_M_NL1_Bank_A.syx`), a read-on
 
 ## Building from source
 
-Requires CMake 3.22+ and a C11/C++17 compiler. Formats default to VST3 and Standalone, plus AU on macOS and LV2 on Linux. JUCE 8.0.9 is fetched from GitHub unless `-DNL1_JUCE_DIR=/path/to/JUCE` is set.
+Requires CMake 3.22+ and a C11/C++17 compiler. Formats default to VST3, CLAP and Standalone, plus AU on macOS and LV2 on Linux (`-DOPENAM_BUILD_CLAP=OFF` skips CLAP). JUCE 8.0.9 is fetched from GitHub unless `-DNL1_JUCE_DIR=/path/to/JUCE` is set.
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
@@ -78,7 +78,7 @@ On Windows with LLVM `clang-cl`, Ninja, and `xwin`:
 .\build.ps1
 ```
 
-Outputs are written under `build/OpenAMNL1_artefacts/Release/` (`VST3/OpenAM-NL1.vst3`, `AU/OpenAM-NL1.component` on macOS, `LV2/OpenAM-NL1.lv2` on Linux, and `Standalone/OpenAM-NL1`).
+Outputs are written under `build/OpenAMNL1_artefacts/Release/` (`VST3/OpenAM-NL1.vst3`, `CLAP/OpenAM-NL1.clap`, `AU/OpenAM-NL1.component` on macOS, `LV2/OpenAM-NL1.lv2` on Linux, and `Standalone/OpenAM-NL1`).
 
 ### Running tests
 
