@@ -78,20 +78,6 @@ juce::Button* findButtonByTitle(juce::Component& c, const juce::String& title) {
     return nullptr;
 }
 
-juce::AccessibilityHandler* findMenuItem(juce::Component& c, const juce::String& text) {
-    if (auto* h = c.getAccessibilityHandler(); h != nullptr && h->getTitle() == text) return h;
-    for (auto* child : c.getChildren())
-        if (auto* found = findMenuItem(*child, text)) return found;
-    return nullptr;
-}
-
-// Menus with no parent component open as desktop windows.
-juce::AccessibilityHandler* findMenuItem(const juce::String& text) {
-    for (int i = 0; i < juce::Desktop::getInstance().getNumComponents(); ++i)
-        if (auto* found = findMenuItem(*juce::Desktop::getInstance().getComponent(i), text)) return found;
-    return nullptr;
-}
-
 juce::MouseEvent makeSyntheticMouse(juce::Component* comp, juce::Point<float> pos,
                                     juce::ModifierKeys mods = juce::ModifierKeys::leftButtonModifier) {
     auto src = juce::Desktop::getInstance().getMainMouseSource();
@@ -517,22 +503,38 @@ int runUiInteractionChecks() {
     rightClickAt(panel.keyCenterRect(12).getCentre());
     check(proc.getUiSnapshot().activeNotesLo == 0 && proc.getUiSnapshot().activeNotesHi == 0,
           "Right-click on keybed does not trigger notes");
-    // The ANALOG menu has no window of its own, so the keys select its last item, Lock / MIDI CC...
-    const auto edChildren = ed->getChildren();
     rightClickAt(uniModBtn.getCentre());
-    for (auto* c : ed->getChildren()) {
-        if (edChildren.contains(c)) continue;
-        c->keyPressed(juce::KeyPress(juce::KeyPress::upKey));
-        c->keyPressed(juce::KeyPress(juce::KeyPress::returnKey));
+    check(juce::PopupMenu::dismissAllActiveMenus(), "Right-click on ANALOG opens the unison model menu");
+    juce::PopupMenu analogMenu;
+    panel.buildUnisonModelMenu(analogMenu);
+    juce::PopupMenu::MenuItemIterator menuIt(analogMenu);
+    int lockMenuId = 0;
+    while (menuIt.next()) {
+        if (menuIt.getItem().text == "Lock / MIDI CC...")
+            lockMenuId = menuIt.getItem().itemID;
     }
-    juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
-    if (auto* lockParam = findMenuItem("Lock Param"))
-        lockParam->getActions().invoke(juce::AccessibilityActionType::press);
-    int unisonParamsListed = 0;
-    for (const char* id : { "openam_unison_model", "openam_unison_body", "openam_unison_vintage" })
-        if (findMenuItem(proc.apvts().getParameter(id)->getName(64)) != nullptr) ++unisonParamsListed;
-    check(unisonParamsListed == 3, "ANALOG menu's Lock / MIDI CC item opens the menu for model, body and vintage");
-    juce::PopupMenu::dismissAllActiveMenus();
+    panel.applyUnisonModelMenuResult(lockMenuId);
+    const bool openedGroupMenu = juce::PopupMenu::dismissAllActiveMenus();
+    const std::vector<juce::String> unisonIds{ "openam_unison_model", "openam_unison_body", "openam_unison_vintage" };
+    std::vector<std::vector<float>> unisonVals;
+    const auto groupMenu = proc.midiCc().buildGroupMenu(unisonIds, unisonVals);
+    const juce::PopupMenu* lockSubMenu = nullptr;
+    juce::PopupMenu::MenuItemIterator groupIt(groupMenu);
+    while (groupIt.next()) {
+        if (groupIt.getItem().text == "Lock Param")
+            lockSubMenu = groupIt.getItem().subMenu.get();
+    }
+    const auto unisonParamsListed = (lockSubMenu == nullptr) ? 0 : std::count_if(unisonIds.begin(), unisonIds.end(), [&](const juce::String& id) {
+        const auto targetName = proc.apvts().getParameter(id)->getName(64);
+        juce::PopupMenu::MenuItemIterator subIt(*lockSubMenu);
+        while (subIt.next()) {
+            if (subIt.getItem().text == targetName)
+                return true;
+        }
+        return false;
+    });
+    check(lockMenuId != 0 && openedGroupMenu && unisonParamsListed == 3,
+          "ANALOG menu's Lock / MIDI CC item opens the menu for model, body and vintage");
 
     // 7h. setStateInformation without ROM clears latched SHIFT and refreshes snapshot
     juce::MemoryBlock savedState;

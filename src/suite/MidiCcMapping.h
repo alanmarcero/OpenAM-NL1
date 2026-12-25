@@ -584,19 +584,14 @@ public:
             });
     }
 
-    void showMenu(std::vector<juce::String> ids, juce::Component &anchor, juce::Rectangle<int> targetScreenArea = {})
+    juce::PopupMenu buildGroupMenu(const std::vector<juce::String> &ids,
+                                   std::vector<std::vector<float>> &valueItems) const
     {
-        if (ids.empty())
-            return;
-        if (ids.size() == 1) {
-            showMenu(std::move(ids.front()), anchor, targetScreenArea);
-            return;
-        }
         juce::PopupMenu menu;
         juce::PopupMenu lockSub;
         juce::PopupMenu ccSub;
         juce::PopupMenu valSub;
-        std::vector<std::vector<float>> valueItems(ids.size());
+        valueItems.assign(ids.size(), {});
         for (size_t i = 0; i < ids.size(); ++i) {
             const auto *entry = find(ids[i]);
             if (entry == nullptr)
@@ -613,6 +608,19 @@ public:
         menu.addSubMenu("Lock Param", lockSub);
         menu.addSubMenu("CC Assignment", ccSub);
         menu.addSubMenu("Value", valSub);
+        return menu;
+    }
+
+    void showMenu(std::vector<juce::String> ids, juce::Component &anchor, juce::Rectangle<int> targetScreenArea = {})
+    {
+        if (ids.empty())
+            return;
+        if (ids.size() == 1) {
+            showMenu(std::move(ids.front()), anchor, targetScreenArea);
+            return;
+        }
+        std::vector<std::vector<float>> valueItems;
+        auto menu = buildGroupMenu(ids, valueItems);
         auto options = juce::PopupMenu::Options().withTargetComponent(&anchor);
         if (!targetScreenArea.isEmpty())
             options = options.withTargetScreenArea(targetScreenArea);

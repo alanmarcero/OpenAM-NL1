@@ -37,6 +37,8 @@ public:
     void setPreviewSnapshot(const OpenAmNl1Processor::UiSnapshot& previewSnap);
 
     // Public geometry & interaction helpers for deterministic verification
+    void buildUnisonModelMenu(juce::PopupMenu& menu) const;
+    void applyUnisonModelMenuResult(int choice);
     juce::Rectangle<float> pitchTroughRect() const;
     juce::Rectangle<float> modWheelSlotRect() const;
     juce::Rectangle<float> utilButtonBounds(const juce::String& id) const;
