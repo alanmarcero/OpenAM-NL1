@@ -1,5 +1,8 @@
 # OpenAM-NL1 changes
 
+## 1.4.6
+- Right-click and Alt-click on a toolbar button or the master volume do nothing. Before, they ran the button, moved the volume to the pointer or reset it to 0 dB.
+
 ## 1.4.5
 - Program Change values 99 to 108 reach the firmware and select Percussion Kits P0 to P9. The plugin clamped them to 98, so they all selected ROM 99.
 - Exp .syx saves the 40 User programs as program dumps that load back into the User bank (40 messages, 5,560 bytes). It saved one 4,102-byte message of raw EEPROM data, which importers do not read as programs. The raw EEPROM .bin backup is still available.
