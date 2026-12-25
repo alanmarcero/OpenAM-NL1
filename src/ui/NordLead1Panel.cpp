@@ -602,58 +602,73 @@ void NordLead1Panel::setKnobNormFromUi(const KnobItem& k, float norm01) {
     }
 }
 
-void NordLead1Panel::showUnisonModelMenu() {
-    auto* modelP = dynamic_cast<juce::RangedAudioParameter*>(proc_.apvts().getParameter("openam_unison_model"));
-    auto* bodyP = dynamic_cast<juce::RangedAudioParameter*>(proc_.apvts().getParameter("openam_unison_body"));
-    auto* vintP = dynamic_cast<juce::RangedAudioParameter*>(proc_.apvts().getParameter("openam_unison_vintage"));
-    if (modelP == nullptr)
+void NordLead1Panel::buildUnisonModelMenu(juce::PopupMenu& menu) const {
+    if (proc_.apvts().getParameter("openam_unison_model") == nullptr)
         return;
 
     const int curModel = std::clamp(int(std::lround(proc_.apvts().getRawParameterValue("openam_unison_model")->load())), 0, 2);
-    const bool bodyOn = bodyP == nullptr || proc_.apvts().getRawParameterValue("openam_unison_body")->load() >= 0.5f;
-    const bool vintOn = vintP == nullptr || proc_.apvts().getRawParameterValue("openam_unison_vintage")->load() >= 0.5f;
+    const auto* bodyRaw = proc_.apvts().getRawParameterValue("openam_unison_body");
+    const auto* vintRaw = proc_.apvts().getRawParameterValue("openam_unison_vintage");
+    const bool bodyOn = bodyRaw == nullptr || bodyRaw->load() >= 0.5f;
+    const bool vintOn = vintRaw == nullptr || vintRaw->load() >= 0.5f;
 
-    juce::PopupMenu menu;
     menu.addSectionHeader("Unison Circuit Model");
     menu.addItem(1, "Classic Digital", true, curModel == 0);
     menu.addItem(2, "Analog Ensemble (60% Detune)", true, curModel == 1);
     menu.addItem(3, "Analog Ensemble (Full Detune)", true, curModel == 2);
     menu.addSeparator();
     menu.addSectionHeader("Analog Character");
-    menu.addItem(4, "Center Body Anchor (ZDF Low Split)", curModel > 0 && bodyP != nullptr, bodyOn);
-    menu.addItem(5, "Vintage Card Drift & Trim", curModel > 0 && vintP != nullptr, vintOn);
+    menu.addItem(4, "Center Body Anchor (ZDF Low Split)", curModel > 0 && bodyRaw != nullptr, bodyOn);
+    menu.addItem(5, "Vintage Card Drift & Trim", curModel > 0 && vintRaw != nullptr, vintOn);
     menu.addSeparator();
     menu.addItem(6, "Lock / MIDI CC...");
+}
 
+void NordLead1Panel::applyUnisonModelMenuResult(int choice) {
+    if (choice <= 0)
+        return;
+    if (choice == 6) {
+        const auto targetArea = localAreaToGlobal(hwButtonBounds(kUnisonModelBtn).getSmallestIntegerContainer());
+        proc_.midiCc().showMenu(
+            std::vector<juce::String>{ "openam_unison_model", "openam_unison_body", "openam_unison_vintage" },
+            *this, targetArea);
+        return;
+    }
+    if (choice >= 1 && choice <= 3) {
+        if (auto* modelP = dynamic_cast<juce::RangedAudioParameter*>(proc_.apvts().getParameter("openam_unison_model"))) {
+            modelP->beginChangeGesture();
+            modelP->setValueNotifyingHost(modelP->convertTo0to1(float(choice - 1)));
+            modelP->endChangeGesture();
+            proc_.recordUndoSnapshot("openam_unison_model");
+            repaint(706, 14, 254, 108);
+        }
+        return;
+    }
+    const char* toggleId = (choice == 4) ? "openam_unison_body" : ((choice == 5) ? "openam_unison_vintage" : nullptr);
+    if (toggleId == nullptr)
+        return;
+    auto* param = dynamic_cast<juce::RangedAudioParameter*>(proc_.apvts().getParameter(toggleId));
+    const auto* raw = proc_.apvts().getRawParameterValue(toggleId);
+    if (param == nullptr || raw == nullptr)
+        return;
+    const bool wasOn = raw->load() >= 0.5f;
+    param->beginChangeGesture();
+    param->setValueNotifyingHost(wasOn ? 0.0f : 1.0f);
+    param->endChangeGesture();
+    proc_.recordUndoSnapshot(toggleId);
+    repaint(706, 14, 254, 108);
+}
+
+void NordLead1Panel::showUnisonModelMenu() {
+    juce::PopupMenu menu;
+    buildUnisonModelMenu(menu);
+    if (menu.getNumItems() == 0)
+        return;
     juce::Component::SafePointer<NordLead1Panel> safeThis(this);
     menu.showMenuAsync(juce::PopupMenu::Options().withParentComponent(getTopLevelComponent()),
-        [safeThis, modelP, bodyP, vintP, bodyOn, vintOn](int choice) {
-            if (safeThis == nullptr || choice <= 0)
-                return;
-            if (choice == 6) {
-                const auto mouse = juce::Desktop::getMousePosition();
-                safeThis->proc_.midiCc().showMenu(
-                    std::vector<juce::String>{ "openam_unison_model", "openam_unison_body", "openam_unison_vintage" },
-                    *safeThis, juce::Rectangle<int>(mouse.x, mouse.y, 1, 1));
-                return;
-            }
-            if (choice >= 1 && choice <= 3) {
-                modelP->beginChangeGesture();
-                modelP->setValueNotifyingHost(modelP->convertTo0to1(float(choice - 1)));
-                modelP->endChangeGesture();
-                safeThis->proc_.recordUndoSnapshot("openam_unison_model");
-            } else if (choice == 4 && bodyP != nullptr) {
-                bodyP->beginChangeGesture();
-                bodyP->setValueNotifyingHost(bodyOn ? 0.0f : 1.0f);
-                bodyP->endChangeGesture();
-                safeThis->proc_.recordUndoSnapshot("openam_unison_body");
-            } else if (choice == 5 && vintP != nullptr) {
-                vintP->beginChangeGesture();
-                vintP->setValueNotifyingHost(vintOn ? 0.0f : 1.0f);
-                vintP->endChangeGesture();
-                safeThis->proc_.recordUndoSnapshot("openam_unison_vintage");
-            }
-            safeThis->repaint(706, 14, 254, 108);
+        [safeThis](int choice) {
+            if (safeThis != nullptr)
+                safeThis->applyUnisonModelMenuResult(choice);
         });
 }
 
