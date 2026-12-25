@@ -1,5 +1,8 @@
 # OpenAM-NL1 changes
 
+## 1.4.7
+- Selecting Lock / MIDI CC from the ANALOG unison menu opens the submenu at the ANALOG button instead of at the pointer.
+
 ## 1.4.6
 - Right-click and Alt-click on a toolbar button or the master volume do nothing. Before, they ran the button, moved the volume to the pointer or reset it to 0 dB.
 
