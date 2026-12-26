@@ -616,6 +616,63 @@ int runUiInteractionChecks() {
     check(knobMenu != nullptr && std::abs(float(knobMenu->getScreenX()) - knobScreen.x) < 40.0f, "Knob menu opens at the knob");
     juce::PopupMenu::dismissAllActiveMenus();
 
+    // 7l. Wave 2A/2B/2C/2D: JUCE 8 mouseUp, off-keybed glissando, CC override reset at default, overlay guards, and ROM label height
+    {
+        const juce::ModifierKeys leftMods(juce::ModifierKeys::leftButtonModifier);
+        const juce::ModifierKeys rightOnlyMods(juce::ModifierKeys::rightButtonModifier);
+        const auto k0 = panel.keyCenterRect(0).getCentre();
+        panel.mouseDown(makeSyntheticMouse(&panel, k0, leftMods));
+        check((proc.getUiSnapshot().activeNotesLo & (1ULL << 36)) != 0, "Wave 2A: key 0 mouseDown triggers MIDI 36");
+        panel.mouseUp(makeSyntheticMouse(&panel, k0, rightOnlyMods));
+        check((proc.getUiSnapshot().activeNotesLo & (1ULL << 36)) != 0, "Wave 2A: stray right-only mouseUp does not drop left-held key");
+        // Drag above keybed (off-keybed glissando) releases activeMouseKey_ immediately
+        panel.mouseDrag(makeSyntheticMouse(&panel, { k0.x, 220.0f }, leftMods));
+        check((proc.getUiSnapshot().activeNotesLo & (1ULL << 36)) == 0, "Wave 2A: off-keybed glissando drag releases held key");
+        panel.mouseUp(makeSyntheticMouse(&panel, { k0.x, 220.0f }, leftMods));
+
+        // Pitch stick snaps back to 0.0 on JUCE 8 leftButtonModifier mouseUp
+        const auto psC = panel.pitchTroughRect().getCentre();
+        panel.mouseDown(makeSyntheticMouse(&panel, psC, leftMods));
+        panel.mouseDrag(makeSyntheticMouse(&panel, { psC.x + 24.0f, psC.y }, leftMods));
+        check(std::fabs(proc.getUiSnapshot().pitchStick) > 0.1f, "Wave 2A: pitch stick drag bends away from center");
+        panel.mouseUp(makeSyntheticMouse(&panel, { psC.x + 24.0f, psC.y }, leftMods));
+        check(std::fabs(proc.getUiSnapshot().pitchStick) < 1e-4f, "Wave 2A: JUCE 8 leftButtonModifier mouseUp centers pitch stick");
+
+        // CC override reset when host parameter is ALREADY at default
+        proc.midiCc().resetParamToDefault("filt_freq");
+        proc.midiCc().assignCc("filt_freq", 74);
+        proc.midiCc().applyCc(74, 12);
+        check(proc.midiCc().hasOverride("filt_freq"), "Wave 2C: CC 74 creates override on filt_freq");
+        proc.midiCc().resetParamToDefault("filt_freq");
+        check(!proc.midiCc().hasOverride("filt_freq"),
+              "Wave 2C: resetParamToDefault clears CC override even when host param was already at default");
+        proc.midiCc().assignCc("filt_freq", -1);
+
+        // Overlay Cmd+Z guard, Esc close, and ExtendedSettingsDialog Interface & HW ROM label height >= 180
+        ed->setBrowserOverlayVisible(true);
+        check(!ed->keyPressed(juce::KeyPress('z', juce::ModifierKeys::commandModifier, 0)),
+              "Wave 2B: Cmd+Z blocked while Patch Browser overlay is open");
+        check(ed->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)),
+              "Wave 2C: Esc closes Patch Browser overlay");
+
+        ed->setSettingsOverlayVisible(true);
+        int maxRomLblH = 0;
+        std::function<void(juce::Component&)> scanRomLbl = [&](juce::Component& c) {
+            if (auto* lbl = dynamic_cast<juce::Label*>(&c))
+                if (lbl->getText().contains("Expected:") && lbl->getText().contains("SHA-256:"))
+                    maxRomLblH = std::max(maxRomLblH, lbl->getHeight());
+            if (auto* tabs = dynamic_cast<juce::TabbedComponent*>(&c))
+                for (int ti = 0; ti < tabs->getNumTabs(); ++ti)
+                    if (auto* page = tabs->getTabContentComponent(ti))
+                        scanRomLbl(*page);
+            for (auto* ch : c.getChildren())
+                scanRomLbl(*ch);
+        };
+        scanRomLbl(*ed);
+        ed->setSettingsOverlayVisible(false);
+        check(maxRomLblH >= 180, "Wave 2D: ExtendedSettingsDialog Interface & HW ROM label height >= 180 px");
+    }
+
     // 8. Phase 0/1/2/3 Regression Tests: Cold/Warm State Restore + Live Edit-Buffer Recall +
     //    Program Index Recall + ROM SHA-256/CRC32 + MidiOutFramer + LastSessionState + ExtendedSettings + Undo/A-B
     {
@@ -1366,6 +1423,7 @@ int main(int argc, char** argv) {
     bool verifyUi = false;
     bool latchShift = false;
     bool latchMorph = false;
+    bool settingsHw = false;
     float scale = 1.0f;
     float pitchOverride = 0.0f;
     float modOverride = 0.28f;
@@ -1393,6 +1451,10 @@ int main(int argc, char** argv) {
         }
         if (std::strcmp(argv[i], "--latch-morph") == 0) {
             latchMorph = true;
+            continue;
+        }
+        if (std::strcmp(argv[i], "--settings-hw") == 0) {
+            settingsHw = true;
             continue;
         }
         if (std::strcmp(argv[i], "--scale") == 0 && i + 1 < argc) {
@@ -1470,6 +1532,18 @@ int main(int argc, char** argv) {
         const auto r = ed->panel().hwButtonBounds(OpenAmNl1Processor::BTN_SPECIAL);
         ed->panel().mouseDown(makeSyntheticMouse(&ed->panel(), r.getCentre()));
         ed->panel().mouseUp(makeSyntheticMouse(&ed->panel(), r.getCentre()));
+    }
+    if (settingsHw) {
+        ed->setSettingsOverlayVisible(true);
+        std::function<void(juce::Component&)> selectHwTab = [&](juce::Component& c) {
+            if (auto* tabs = dynamic_cast<juce::TabbedComponent*>(&c))
+                for (int ti = 0; ti < tabs->getNumTabs(); ++ti)
+                    if (tabs->getTabNames()[ti].containsIgnoreCase("Interface"))
+                        tabs->setCurrentTabIndex(ti, false);
+            for (auto* ch : c.getChildren())
+                selectHwTab(*ch);
+        };
+        selectHwTab(*ed);
     }
 
     juce::Image img(juce::Image::ARGB, ed->getWidth(), ed->getHeight(), true);

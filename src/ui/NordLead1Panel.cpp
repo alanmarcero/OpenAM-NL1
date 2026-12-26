@@ -2261,16 +2261,19 @@ void NordLead1Panel::mouseDrag(const juce::MouseEvent& e) {
     if (activeMouseKey_ >= 0) {
         uint8_t vel = 100;
         const int key = hitTestKeybed(pt, vel);
-        if (key >= 0 && key != activeMouseKey_) {
+        if (key != activeMouseKey_) {
             proc_.uiSetKeybedKey(activeMouseKey_, false, 0);
             activeMouseKey_ = key;
-            proc_.uiSetKeybedKey(key, true, vel);
+            if (key >= 0)
+                proc_.uiSetKeybedKey(key, true, vel);
             refreshSnapshot();
         }
     }
 }
 
-void NordLead1Panel::mouseUp(const juce::MouseEvent&) {
+void NordLead1Panel::mouseUp(const juce::MouseEvent& e) {
+    if (e.mods.isRightButtonDown() && !e.mods.isLeftButtonDown())
+        return;
     int prevDragKnob = draggingKnob_;
     endKnobGesture();
     if (draggingKnob_ >= 0 && draggingKnob_ < int(knobs_.size())) {
@@ -2302,6 +2305,7 @@ void NordLead1Panel::mouseDoubleClick(const juce::MouseEvent& e) {
     for (size_t i = 0; i < knobs_.size(); ++i) {
         const auto& k = knobs_[i];
         if (!k.bounds.expanded(5.0f).contains(e.position)) continue;
+        proc_.midiCc().clearOverride(k.paramId);
         setKnobNormFromUi(k, k.defaultVal, true);
         proc_.recordUndoSnapshot(k.paramId);
         lastKnobVals_[i] = knobNormValue(k);
@@ -2310,6 +2314,7 @@ void NordLead1Panel::mouseDoubleClick(const juce::MouseEvent& e) {
     }
     if (modWheelSlotRect().expanded(8.0f, 4.0f).contains(e.position)) {
         draggingMod_ = false;
+        proc_.midiCc().clearOverride("mod_wheel");
         proc_.uiSetModWheel(0.0f);
         refreshSnapshot();
     }
@@ -2338,14 +2343,35 @@ void NordLead1Panel::mouseWheelMove(const juce::MouseEvent& e, const juce::Mouse
     }
 }
 
+void NordLead1Panel::setOverlayBlockingQwerty(bool blocked) {
+    if (overlayBlockingQwerty_ == blocked)
+        return;
+    overlayBlockingQwerty_ = blocked;
+    if (!blocked)
+        return;
+    bool handled = false;
+    for (int i = 0; i < 24; ++i) {
+        if (qwertyDown_[size_t(i)]) {
+            qwertyDown_[size_t(i)] = false;
+            proc_.uiSetKeybedKey(12 + i, false, 0);
+            handled = true;
+        }
+    }
+    if (handled)
+        refreshSnapshot();
+}
+
 bool NordLead1Panel::keyStateChanged(bool) {
     if (!qwertyEnabled_)
         return false;
     const auto mods = juce::ModifierKeys::getCurrentModifiersRealtime();
-    const bool blockNew = mods.isCommandDown() || mods.isCtrlDown() || mods.isAltDown();
+    const bool focusBlocked = overlayBlockingQwerty_
+        || dynamic_cast<juce::TextEditor*>(juce::Component::getCurrentlyFocusedComponent()) != nullptr
+        || juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0;
+    const bool blockNew = focusBlocked || mods.isCommandDown() || mods.isCtrlDown() || mods.isAltDown();
     bool handled = false;
     for (int i = 0; i < 24; ++i) {
-        const bool down = juce::KeyPress::isKeyCurrentlyDown(kQwertyKeys[i]);
+        const bool down = focusBlocked ? false : juce::KeyPress::isKeyCurrentlyDown(kQwertyKeys[i]);
         if (qwertyDown_[size_t(i)] && !down) {
             qwertyDown_[size_t(i)] = false;
             proc_.uiSetKeybedKey(12 + i, false, 0);

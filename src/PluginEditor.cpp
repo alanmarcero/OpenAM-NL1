@@ -104,12 +104,24 @@ OpenAmNl1Editor::OpenAmNl1Editor(OpenAmNl1Processor& proc)
 }
 
 OpenAmNl1Editor::~OpenAmNl1Editor() {
+    stopBrowserAudition();
+    panel_.releaseAllHeldInputs();
+    stopTimer();
+    setLookAndFeel(nullptr);
+}
+
+void OpenAmNl1Editor::stopBrowserAudition() {
+    ++auditionGen_;
     if (auditionActive_) {
         auditionActive_ = false;
         proc_.uiSendMidiNote(60, false, 0);
     }
-    stopTimer();
-    setLookAndFeel(nullptr);
+}
+
+void OpenAmNl1Editor::updateOverlayQwertyBlock() {
+    const bool overlayOpen = (patchBrowser_ != nullptr && patchBrowser_->isVisible())
+        || (settingsDialog_ != nullptr && settingsDialog_->isVisible());
+    panel_.setOverlayBlockingQwerty(overlayOpen);
 }
 
 int OpenAmNl1Editor::totalHeightForScale(float scale) const noexcept {
@@ -216,19 +228,26 @@ void OpenAmNl1Editor::resized() {
 bool OpenAmNl1Editor::keyPressed(const juce::KeyPress& key) {
     if (key.isKeyCode(juce::KeyPress::escapeKey)) {
         if (patchBrowser_ != nullptr && patchBrowser_->isVisible()) {
+            stopBrowserAudition();
             patchBrowser_->setVisible(false);
+            updateOverlayQwertyBlock();
             return true;
         }
         if (settingsDialog_ != nullptr && settingsDialog_->isVisible()) {
             settingsDialog_->setVisible(false);
+            updateOverlayQwertyBlock();
             return true;
         }
+        stopBrowserAudition();
+        panel_.releaseAllHeldInputs();
         proc_.sendPanic();
         return true;
     }
     if (key.getModifiers().isCommandDown() && (key.getKeyCode() == 'Z' || key.getKeyCode() == 'z')) {
         if ((patchBrowser_ != nullptr && patchBrowser_->isVisible())
-            || (settingsDialog_ != nullptr && settingsDialog_->isVisible()))
+            || (settingsDialog_ != nullptr && settingsDialog_->isVisible())
+            || dynamic_cast<juce::TextEditor*>(juce::Component::getCurrentlyFocusedComponent()) != nullptr
+            || juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0)
             return false;
         if (key.getModifiers().isShiftDown())
             proc_.performRedo();
@@ -291,6 +310,8 @@ void OpenAmNl1Editor::openPatchBrowserOverlay() {
                 safe->proc_.uiSendMidiNote(60, false, 0);
             });
         };
+        cb.onStopAudition = [this]() { stopBrowserAudition(); };
+        cb.onClose = [this]() { stopBrowserAudition(); updateOverlayQwertyBlock(); resized(); };
         cb.onRevertPatch = [this]() { proc_.revertCurrentPatch(); };
         cb.onMutatePatch = [this](float amt) { proc_.mutateCurrentPatch(amt); };
         cb.onCopyPatch = [this]() { proc_.copyPatchToClipboard(); };
@@ -339,22 +360,27 @@ void OpenAmNl1Editor::openPatchBrowserOverlay() {
     }
 
     const bool nextVis = !patchBrowser_->isVisible();
+    if (!nextVis)
+        stopBrowserAudition();
     if (nextVis) {
         proc_.syncPatchBankManager();
         patchBrowser_->reload();
         patchBrowser_->setCurrentPatchUri(proc_.currentPatchUri(), proc_.isPatchDirty());
     }
     patchBrowser_->setVisible(nextVis);
+    updateOverlayQwertyBlock();
     resized();
     if (nextVis)
         patchBrowser_->toFront(true);
 }
 
 void OpenAmNl1Editor::openExtendedSettingsOverlay() {
+    stopBrowserAudition();
     if (patchBrowser_ != nullptr)
         patchBrowser_->setVisible(false);
     if (settingsDialog_ != nullptr && settingsDialog_->isVisible()) {
         settingsDialog_->setVisible(false);
+        updateOverlayQwertyBlock();
         return;
     }
 
@@ -409,6 +435,7 @@ void OpenAmNl1Editor::openExtendedSettingsOverlay() {
     cb.onSaveDefaults = [this]() { proc_.saveDefaultPreferences(); };
     cb.onSaveCcProfile = [this](const juce::File& f) { proc_.midiCc().saveProfile(f); };
     cb.onLoadCcProfile = [this](const juce::File& f) { proc_.midiCc().loadProfile(f); };
+    cb.onClose = [this]() { updateOverlayQwertyBlock(); resized(); };
     suite::ExtendedSettingsCapabilities caps;
     caps.showQuality = false;
     caps.showSafetyBuffer = false;
@@ -430,6 +457,7 @@ void OpenAmNl1Editor::openExtendedSettingsOverlay() {
         proc_.getExtendedSettings(), &proc_.midiCc(), &proc_.mtsClient(), hwInfo, std::move(cb), "OpenAM-NL1", caps);
     settingsDialog_->setTheme(suite::ToolbarTheme::forTheme(uiTheme_, juce::Colour(0xFFC41E26)));
     addAndMakeVisible(*settingsDialog_);
+    updateOverlayQwertyBlock();
     resized();
     settingsDialog_->toFront(true);
 }
@@ -440,8 +468,10 @@ void OpenAmNl1Editor::setBrowserOverlayVisible(bool visible) {
             openPatchBrowserOverlay();
         return;
     }
+    stopBrowserAudition();
     if (patchBrowser_ != nullptr)
         patchBrowser_->setVisible(false);
+    updateOverlayQwertyBlock();
 }
 
 void OpenAmNl1Editor::setSettingsOverlayVisible(bool visible) {
@@ -452,4 +482,5 @@ void OpenAmNl1Editor::setSettingsOverlayVisible(bool visible) {
     }
     if (settingsDialog_ != nullptr)
         settingsDialog_->setVisible(false);
+    updateOverlayQwertyBlock();
 }

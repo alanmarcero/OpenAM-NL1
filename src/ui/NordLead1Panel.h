@@ -49,6 +49,8 @@ public:
     std::function<void(float)> onScaleRequest;
     std::function<void(const juce::String& name, const juce::String& value, int cc, bool locked, bool learning, const juce::String& desc)> onHoverInfo;
     void setQwertyEnabled(bool enabled) noexcept { qwertyEnabled_ = enabled; setWantsKeyboardFocus(enabled); }
+    void setOverlayBlockingQwerty(bool blocked);
+    void releaseAllHeldInputs();
     void setScrollWheelEnabled(bool enabled) noexcept { scrollWheelEnabled_ = enabled; }
 
 private:
@@ -131,7 +133,7 @@ private:
     void showKnobContextMenu(int knobIndex);
     void openRomChooser();
     void openSysexChooser();
-    void releaseAllHeldInputs();
+    bool overlayBlockingQwerty_ = false;
 
     OpenAmNl1Processor& proc_;
     OpenAmNl1Processor::UiSnapshot snap_;

@@ -36,6 +36,8 @@ private:
     void timerCallback() override;
     void openPatchBrowserOverlay();
     void openExtendedSettingsOverlay();
+    void stopBrowserAudition();
+    void updateOverlayQwertyBlock();
     void applyScalePreset(float scaleOrFit);
     void applyUiPreferences(const suite::ExtendedSettings& s);
 
