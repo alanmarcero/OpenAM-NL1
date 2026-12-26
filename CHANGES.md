@@ -1,5 +1,10 @@
 # OpenAM-NL1 changes
 
+## 1.4.8
+- Balanced automation change gestures across panel knobs, released active mouse notes when dragging off the keybed, and guarded QWERTY shortcuts during text entry and overlays.
+- Direct value entry pre-fills and parses formatted parameter text, popup menus anchor to their target controls, and resetting to default clears active MIDI CC overrides.
+- Fixed Extended Settings `Interface & HW` ROM status text layout and stopped browser audition notes when closing overlays.
+
 ## 1.4.7
 - Selecting Lock / MIDI CC from the ANALOG unison menu opens the submenu at the ANALOG button instead of at the pointer.
 
