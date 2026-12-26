@@ -122,7 +122,9 @@ private:
     float modWheelFromY(float y) const;
     float pitchStickFromX(float x) const;
     float knobNormValue(const KnobItem& k) const noexcept;
-    void setKnobNormFromUi(const KnobItem& k, float norm01);
+    void beginKnobGesture(const KnobItem& k);
+    void endKnobGesture();
+    void setKnobNormFromUi(const KnobItem& k, float norm01, bool wrapGesture = true);
     void showUnisonModelMenu();
     juce::String formatKnobValue(const KnobItem& k, float v) const;
     int hitTestKeybed(juce::Point<float> pt, uint8_t& outVel) const;
@@ -175,6 +177,7 @@ private:
     bool hoverPitch_ = false;
     bool hoverMod_ = false;
     int draggingKnob_ = -1;
+    juce::RangedAudioParameter* activeGestureParam_ = nullptr;
     float dragStartY_ = 0.0f;
     float dragStartVal_ = 0.0f;
     bool draggingPitch_ = false;

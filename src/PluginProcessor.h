@@ -133,7 +133,7 @@ public:
     // Live Hardware Front-Panel Interaction (lock-free UI -> Audio SPSC queue!)
     void uiPressButton(int bitIndex, bool pressed);
     void uiTapButton(int bitIndex, int holdMs = 45);
-    void uiSetKnobAdc(int adcChannel, float norm01);
+    void uiSetKnobAdc(int adcChannel, float norm01, bool wrapGesture = true);
     void uiSetPitchStick(float normMinus1ToPlus1);
     void uiSetModWheel(float norm01);
     void uiSetKeybedKey(int key0to48, bool down, uint8_t velocity = 105);

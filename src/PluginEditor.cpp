@@ -99,6 +99,7 @@ OpenAmNl1Editor::OpenAmNl1Editor(OpenAmNl1Processor& proc)
     setSize(initW, initH);
 
     panel_.onScaleRequest = [this](float scale) { applyScalePreset(scale); };
+    timerCallback();
     startTimerHz(20);
 }
 

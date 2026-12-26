@@ -1276,6 +1276,78 @@ int runUiInteractionChecks() {
     check(!dialogTexts.joinIntoString("\n").contains("MTS-ESP"), "Extended Settings hides the MTS-ESP status NL1 never uses");
     ed->setSettingsOverlayVisible(false);
 
+    // Direct value entry parses formatted text (dB, %, choices) rather than raw normalized/linear numbers
+    {
+        check(proc.midiCc().applyDirectValueText("output_trim", "0"), "Direct value entry accepts '0' on output_trim");
+        const float trimLin = proc.apvts().getRawParameterValue("output_trim")->load();
+        check(std::fabs(trimLin - 1.0f) < 0.02f, "Typing '0' on dB output_trim sets +0.0 dB (1.0 linear), not 0.5 (-6 dB)");
+        check(proc.midiCc().applyDirectValueText("filt_freq", "50"), "Direct value entry accepts '50' on filt_freq");
+        check(std::fabs(proc.apvts().getRawParameterValue("filt_freq")->load() - 0.50f) < 0.01f,
+              "Typing '50' on percentage knob sets 50% (0.50)");
+        check(proc.midiCc().applyDirectValueText("openam_unison_model", "Analog Full"),
+              "Direct value entry accepts choice text on openam_unison_model");
+        check(juce::roundToInt(proc.apvts().getRawParameterValue("openam_unison_model")->load()) == 2,
+              "Choice text 'Analog Full' selects index 2");
+        proc.midiCc().resetParamToDefault("output_trim");
+        proc.midiCc().resetParamToDefault("filt_freq");
+        proc.midiCc().resetParamToDefault("openam_unison_model");
+    }
+
+    // 1:1 knob drag gesture pairing + right/Alt double-click guard + utility button hover info
+    {
+        struct DragGestureProbe final : juce::AudioProcessorParameter::Listener {
+            int begins = 0;
+            int ends = 0;
+            void parameterValueChanged(int, float) override {}
+            void parameterGestureChanged(int, bool starting) override {
+                if (starting) ++begins;
+                else ++ends;
+            }
+        } probe;
+        auto* semiP = proc.apvts().getParameter("osc2_semi");
+        check(semiP != nullptr, "osc2_semi parameter exists");
+        if (semiP != nullptr) {
+            semiP->addListener(&probe);
+            const juce::Point<float> semiPt(334.0f, 65.0f);
+            panel.mouseDown(makeSyntheticMouse(&panel, semiPt));
+            panel.mouseDrag(makeSyntheticMouse(&panel, { semiPt.x, semiPt.y - 12.0f }));
+            panel.mouseDrag(makeSyntheticMouse(&panel, { semiPt.x, semiPt.y - 24.0f }));
+            panel.mouseDrag(makeSyntheticMouse(&panel, { semiPt.x, semiPt.y - 36.0f }));
+            panel.mouseUp(makeSyntheticMouse(&panel, { semiPt.x, semiPt.y - 36.0f }));
+            semiP->removeListener(&probe);
+            check(probe.begins == 1 && probe.ends == 1, "Multi-step knob drag emits exact 1:1 begin/endChangeGesture pair");
+
+            const float afterDrag = semiP->getValue();
+            panel.mouseDoubleClick(makeSyntheticMouse(&panel, semiPt, juce::ModifierKeys::rightButtonModifier));
+            panel.mouseDoubleClick(makeSyntheticMouse(&panel, semiPt, juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::altModifier));
+            check(std::fabs(semiP->getValue() - afterDrag) < 1e-4f, "Right/Alt double-click never resets knob");
+            semiP->setValueNotifyingHost(0.5f);
+        }
+
+        juce::String utilHoverName;
+        const auto savedHover = panel.onHoverInfo;
+        panel.onHoverInfo = [&](const juce::String& name, const juce::String&, int, bool, bool, const juce::String&) { utilHoverName = name; };
+        panel.mouseMove(makeSyntheticMouse(&panel, panel.utilButtonBounds("load_rom").getCentre()));
+        panel.onHoverInfo = savedHover;
+        check(utilHoverName.isNotEmpty(), "Utility strip buttons populate HoverInfoBar");
+    }
+
+    // WavDragButton ignores right-click / Alt-click drag
+    {
+        int wavRenders = 0;
+        suite::WavDragButton wavBtn;
+        wavBtn.setSize(40, 22);
+        wavBtn.renderWavFile = [&]() { ++wavRenders; return juce::File{}; };
+        const auto t = juce::Time::getCurrentTime();
+        const auto src = juce::Desktop::getInstance().getMainMouseSource();
+        const juce::Point<float> p0(10.0f, 10.0f), p1(24.0f, 10.0f);
+        const auto rMods = juce::ModifierKeys(juce::ModifierKeys::rightButtonModifier);
+        wavBtn.mouseDown(juce::MouseEvent(src, p0, rMods, 1.0f, 0, 0, 0, 0, &wavBtn, &wavBtn, t, p0, t, 1, false));
+        wavBtn.mouseDrag(juce::MouseEvent(src, p1, rMods, 1.0f, 0, 0, 0, 0, &wavBtn, &wavBtn, t, p0, t, 1, true));
+        wavBtn.mouseUp(juce::MouseEvent(src, p1, rMods, 1.0f, 0, 0, 0, 0, &wavBtn, &wavBtn, t, p0, t, 1, true));
+        check(wavRenders == 0, "WavDragButton ignores right-click drag");
+    }
+
     std::printf("OpenAMNL1Shot --verify-ui: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;
 }

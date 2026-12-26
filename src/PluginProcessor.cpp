@@ -227,6 +227,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAmNl1Processor::createPa
         auto attrs = juce::AudioParameterFloatAttributes()
             .withStringFromValueFunction([](float v, int) {
                 return juce::String(juce::roundToInt(v * 100.0f)) + "%";
+            })
+            .withValueFromStringFunction([](const juce::String& s) {
+                return s.trim().trimCharactersAtEnd("%").trim().getFloatValue() * 0.01f;
             });
         auto p = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID{ spec.id, 1 }, spec.name,
@@ -249,6 +252,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAmNl1Processor::createPa
         .withStringFromValueFunction([](float v, int) {
             const float db = 20.0f * std::log10(std::max(0.01f, v));
             return juce::String::formatted("%+.1f dB", db);
+        })
+        .withValueFromStringFunction([](const juce::String& s) {
+            const float db = s.trim().upToFirstOccurrenceOf("d", false, true).trim().getFloatValue();
+            return std::pow(10.0f, db / 20.0f);
         });
     grpHw->addChild(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{ "output_trim", 1 }, "Output Trim",
@@ -257,9 +264,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAmNl1Processor::createPa
         juce::ParameterID{ "expansion_12v", 1 }, "12-Voice Expansion", true));
 
     auto detAttrs = juce::AudioParameterFloatAttributes()
-        .withStringFromValueFunction([](float v, int) { return juce::String(v, 1) + " ct"; });
+        .withStringFromValueFunction([](float v, int) { return juce::String(v, 1) + " ct"; })
+        .withValueFromStringFunction([](const juce::String& s) { return s.trim().getFloatValue(); });
     auto sprAttrs = juce::AudioParameterFloatAttributes()
-        .withStringFromValueFunction([](float v, int) { return juce::String(juce::roundToInt(v)) + "%"; });
+        .withStringFromValueFunction([](float v, int) { return juce::String(juce::roundToInt(v)) + "%"; })
+        .withValueFromStringFunction([](const juce::String& s) { return s.trim().trimCharactersAtEnd("%").trim().getFloatValue(); });
     grpUni->addChild(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID{ "openam_unison_on", 1 }, "Analog Unison", false));
     grpUni->addChild(std::make_unique<juce::AudioParameterChoice>(
@@ -1227,13 +1236,13 @@ void OpenAmNl1Processor::uiTapButton(int bitIndex, int holdMs) {
     uiCmdQueue_.push({ HwCmdKind::TapButton, bitIndex, std::clamp(holdMs, 10, 500), 0.0f });
 }
 
-void OpenAmNl1Processor::uiSetKnobAdc(int adcChannel, float norm01) {
+void OpenAmNl1Processor::uiSetKnobAdc(int adcChannel, float norm01, bool wrapGesture) {
     auto id = paramIdForAdc(adcChannel);
     if (id.isNotEmpty()) {
         if (auto* p = apvts_.getParameter(id)) {
-            p->beginChangeGesture();
+            if (wrapGesture) p->beginChangeGesture();
             p->setValueNotifyingHost(std::clamp(norm01, 0.0f, 1.0f));
-            p->endChangeGesture();
+            if (wrapGesture) p->endChangeGesture();
             return;
         }
     }

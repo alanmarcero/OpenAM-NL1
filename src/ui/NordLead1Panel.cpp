@@ -193,6 +193,8 @@ NordLead1Panel::NordLead1Panel(OpenAmNl1Processor& proc) : proc_(proc) {
 }
 
 NordLead1Panel::~NordLead1Panel() {
+    fileChooser_.reset();
+    juce::PopupMenu::dismissAllActiveMenus();
     stopTimer();
     releaseAllHeldInputs();
 }
@@ -423,7 +425,8 @@ void NordLead1Panel::buildLayout() {
     auto knob = [&](int adc, const char* label, float x, float y, float initial, bool bipolar = false) {
         const auto pid = Button::paramIdForAdc(adc);
         const auto* raw = proc_.apvts().getRawParameterValue(pid);
-        knobs_.push_back({ adc, pid, label, { x - 11, y - 11, 22, 22 }, initial, bipolar, raw, proc_.midiCc().findEntry(raw) });
+        auto* param = dynamic_cast<juce::RangedAudioParameter*>(proc_.apvts().getParameter(pid));
+        knobs_.push_back({ adc, pid, label, { x - 11, y - 11, 22, 22 }, initial, bipolar, raw, proc_.midiCc().findEntry(raw), param });
     };
     auto button = [&](int bit, const char* label, float x, float y, float w = 30, float h = 17) {
         buttons_.push_back({ bit, label, { x, y, w, h } });
@@ -589,16 +592,31 @@ float NordLead1Panel::knobNormValue(const KnobItem& k) const noexcept {
     return std::clamp(plain, 0.0f, 1.0f);
 }
 
-void NordLead1Panel::setKnobNormFromUi(const KnobItem& k, float norm01) {
+void NordLead1Panel::beginKnobGesture(const KnobItem& k) {
+    endKnobGesture();
+    if (k.param != nullptr) {
+        activeGestureParam_ = k.param;
+        activeGestureParam_->beginChangeGesture();
+    }
+}
+
+void NordLead1Panel::endKnobGesture() {
+    if (activeGestureParam_ != nullptr) {
+        activeGestureParam_->endChangeGesture();
+        activeGestureParam_ = nullptr;
+    }
+}
+
+void NordLead1Panel::setKnobNormFromUi(const KnobItem& k, float norm01, bool wrapGesture) {
     const float clamped = std::clamp(norm01, 0.0f, 1.0f);
     if (k.adcCh >= 0) {
-        proc_.uiSetKnobAdc(k.adcCh, clamped);
+        proc_.uiSetKnobAdc(k.adcCh, clamped, wrapGesture);
         return;
     }
     if (k.param != nullptr) {
-        k.param->beginChangeGesture();
+        if (wrapGesture) k.param->beginChangeGesture();
         k.param->setValueNotifyingHost(clamped);
-        k.param->endChangeGesture();
+        if (wrapGesture) k.param->endChangeGesture();
     }
 }
 
@@ -664,8 +682,14 @@ void NordLead1Panel::showUnisonModelMenu() {
     buildUnisonModelMenu(menu);
     if (menu.getNumItems() == 0)
         return;
+    const auto targetArea = localAreaToGlobal(hwButtonBounds(kUnisonModelBtn).getSmallestIntegerContainer());
+    auto opts = juce::PopupMenu::Options()
+        .withParentComponent(getTopLevelComponent())
+        .withTargetComponent(this);
+    if (!targetArea.isEmpty())
+        opts = opts.withTargetScreenArea(targetArea);
     juce::Component::SafePointer<NordLead1Panel> safeThis(this);
-    menu.showMenuAsync(juce::PopupMenu::Options().withParentComponent(getTopLevelComponent()),
+    menu.showMenuAsync(opts,
         [safeThis](int choice) {
             if (safeThis != nullptr)
                 safeThis->applyUnisonModelMenuResult(choice);
@@ -1980,6 +2004,20 @@ void NordLead1Panel::mouseMove(const juce::MouseEvent& e) {
                 if (b.hwBit == kUnisonOnBtn) hint = "Toggle multi-voice Analog Unison Ensemble stage.";
                 if (b.hwBit == kUnisonModelBtn) hint = "Click to cycle Classic / Analog 60% / Analog Full. Right-click for Body & Vintage menu.";
                 onHoverInfo(b.label, "Button", -1, false, false, hint);
+            } else if (nu >= 0) {
+                const auto& ub = utilBtns_[size_t(nu)];
+                if (ub.id == "mode_12v") {
+                    onHoverInfo("12-Voice Expansion", snap_.expansion12Voice ? "12V ON" : "4V STD",
+                                proc_.midiCc().assignment("expansion_12v"), proc_.midiCc().isLocked("expansion_12v"),
+                                proc_.midiCc().isLearning("expansion_12v"),
+                                "Click to toggle PCMCIA 12-voice expansion; right-click for Lock/CC");
+                } else {
+                    const char* hint = ub.id == "load_rom" ? "Load Lead 1 v2.70 EPROM image (.bin, .rom, or .zip)"
+                                     : ub.id == "load_syx" ? "Import SysEx patch or bank (.syx)"
+                                     : ub.id == "reset"    ? "Reboot hardware mainboard"
+                                                           : "Set editor zoom scale";
+                    onHoverInfo(ub.label, "", -1, false, false, hint);
+                }
             } else if (np) {
                 onHoverInfo("Pitch Stick", juce::String::formatted("%+.0f%%", snap_.pitchStick * 100.0f), -1, false, false, "Wooden Pitch Stick (Shift for fine bend)");
             } else if (nm) {
@@ -2035,6 +2073,7 @@ void NordLead1Panel::mouseDown(const juce::MouseEvent& e) {
         draggingKnob_ = i;
         dragStartY_ = pt.y;
         dragStartVal_ = knobNormValue(knobs_[size_t(i)]);
+        beginKnobGesture(knobs_[size_t(i)]);
         repaintHudAndControl(knobs_[size_t(i)].bounds.expanded(12.0f));
         return;
     }
@@ -2199,7 +2238,7 @@ void NordLead1Panel::mouseDrag(const juce::MouseEvent& e) {
     if (draggingKnob_ >= 0) {
         const float sens = e.mods.isShiftDown() ? 520.0f : 165.0f;
         const float nv = std::clamp(dragStartVal_ + (dragStartY_ - pt.y) / sens, 0.0f, 1.0f);
-        setKnobNormFromUi(knobs_[size_t(draggingKnob_)], nv);
+        setKnobNormFromUi(knobs_[size_t(draggingKnob_)], nv, false);
         lastKnobVals_[size_t(draggingKnob_)] = knobNormValue(knobs_[size_t(draggingKnob_)]);
         repaintHudAndControl(knobs_[size_t(draggingKnob_)].bounds.expanded(12.0f));
         return;
@@ -2233,6 +2272,7 @@ void NordLead1Panel::mouseDrag(const juce::MouseEvent& e) {
 
 void NordLead1Panel::mouseUp(const juce::MouseEvent&) {
     int prevDragKnob = draggingKnob_;
+    endKnobGesture();
     if (draggingKnob_ >= 0 && draggingKnob_ < int(knobs_.size())) {
         proc_.recordUndoSnapshot(knobs_[size_t(draggingKnob_)].paramId);
     }
@@ -2255,11 +2295,14 @@ void NordLead1Panel::mouseUp(const juce::MouseEvent&) {
 }
 
 void NordLead1Panel::mouseDoubleClick(const juce::MouseEvent& e) {
+    if (e.mods.isPopupMenu() || e.mods.isRightButtonDown() || e.mods.isAltDown())
+        return;
+    endKnobGesture();
+    draggingKnob_ = -1;
     for (size_t i = 0; i < knobs_.size(); ++i) {
         const auto& k = knobs_[i];
         if (!k.bounds.expanded(5.0f).contains(e.position)) continue;
-        draggingKnob_ = -1;
-        setKnobNormFromUi(k, k.defaultVal);
+        setKnobNormFromUi(k, k.defaultVal, true);
         proc_.recordUndoSnapshot(k.paramId);
         lastKnobVals_[i] = knobNormValue(k);
         repaintHudAndControl(k.bounds.expanded(12.0f));
@@ -2334,6 +2377,7 @@ void NordLead1Panel::releaseAllHeldInputs() {
         proc_.uiSetPitchStick(0.0f);
     }
     draggingMod_ = false;
+    endKnobGesture();
     draggingKnob_ = -1;
     if (shiftLatched_) {
         shiftLatched_ = false;
