@@ -82,6 +82,7 @@ public:
         std::array<float, kScopeSize> scopeL{};
         std::array<float, kScopeSize> scopeR{};
         uint64_t dspInstructions = 0;
+        std::array<uint64_t, nl1::DualBoardRouter::kNumBoards> boardDspInstructions{};
         float limiterGrDb = 0.0f;
         bool clipped = false;
         float cpuLoadPct = 0.0f;
@@ -174,6 +175,7 @@ public:
     const suite::MtsEspClient& mtsClient() const noexcept { return mtsClient_; }
     juce::File renderPreviewWav();
     suite::LastSessionState& lastSessionForTesting() noexcept { return lastSession_; }
+    uint64_t boardDspInstructionsForTesting(int boardIdx) const noexcept;
     void markSessionStateDirty() noexcept { lastSession_.markDirty(); }
 
     UiSnapshot getUiSnapshot() const;
@@ -221,6 +223,7 @@ private:
         std::array<float, kScopeSize> scopeL{};
         std::array<float, kScopeSize> scopeR{};
         uint64_t dspInstructions = 0;
+        std::array<uint64_t, nl1::DualBoardRouter::kNumBoards> boardDspInstructions{};
         float limiterGrDb = 0.0f;
         bool clipped = false;
         float cpuLoadPct = 0.0f;
@@ -234,6 +237,9 @@ private:
     bool sendSysexBytes(const uint8_t* bytes, size_t len, bool markDirty = true);
     bool loadBundledPatch(int slot, bool markDirty = true);
     void pushAllParametersToBoardLocked();
+    void clonePrimaryToSecondaryLocked(int syncSamples = 0);
+    void sendControlMidiToBoards(const uint8_t* bytes, size_t len, int syncSamples) noexcept;
+    bool isMonoVoiceModeLocked() const noexcept;
     void publishUiSnapshot() noexcept;
     int nextTapExpirySampleLocked(int maxSamples) const noexcept;
     bool advanceTapsLocked(int samples) noexcept;
@@ -245,9 +251,18 @@ private:
     void releaseTrackedNotes(int channelOrNegAll) noexcept;
     void refreshAudioThreadSettings();
 
+    static constexpr int kNumBoards = nl1::DualBoardRouter::kNumBoards;
     mutable juce::CriticalSection boardLock_; // Offline lifecycle ops ONLY (ROM load, state load, hard reset)
     std::atomic<bool> boardSwapBusy_{ false };
     std::unique_ptr<nl1::NordLead1Board> board_;
+    std::unique_ptr<nl1::NordLead1Board> secondaryBoard_;
+    nl1::DualBoardRouter noteRouter_;
+    int syncWindowSamples_ = 3840;
+    int programSyncSamples_ = 7680;
+    int tailArmSamples_ = 7200;
+    int tailRefreshSamples_ = 4800;
+    int patchSysexSyncSamples_ = 7200;
+    int bankSysexSyncSamples_ = 48000;
     juce::AudioProcessorValueTreeState apvts_;
     MidiCcMapping midiCc_;
     static constexpr size_t kNumKnobParams = 26;

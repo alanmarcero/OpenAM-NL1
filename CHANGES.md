@@ -1,5 +1,10 @@
 # OpenAM-NL1 changes
 
+## 1.4.9
+- Raised default polyphony to 24 voices by stacking two 12-voice expansion boards with least-busy/round-robin note routing, per-channel Note Off tracking, Mono/Legato/Unison routing to the primary board, identical single-voice loudness, and idle gating on the secondary board.
+- Excluded `python`, `python3*`, and `pythonw` helper processes from writing `LastSessionState`.
+- Added Windows CI verification that the packaged `Contents/x86_64-win/*.vst3` binary exists and is non-empty before validation and archiving.
+
 ## 1.4.8
 - Balanced automation change gestures across panel knobs, released active mouse notes when dragging off the keybed, and guarded QWERTY shortcuts during text entry and overlays.
 - Direct value entry pre-fills and parses formatted parameter text, popup menus anchor to their target controls, and resetting to default clears active MIDI CC overrides.

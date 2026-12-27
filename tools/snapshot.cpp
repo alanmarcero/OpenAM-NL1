@@ -804,8 +804,12 @@ int runUiInteractionChecks() {
         check(suite::LastSessionState::isPluginHelperProcessName("auvaltool")
                   && suite::LastSessionState::isPluginHelperProcessName("pluginval")
                   && suite::LastSessionState::isPluginHelperProcessName("vst3plugintesthost")
+                  && suite::LastSessionState::isPluginHelperProcessName("python")
+                  && suite::LastSessionState::isPluginHelperProcessName("python3")
+                  && suite::LastSessionState::isPluginHelperProcessName("python3.12")
+                  && suite::LastSessionState::isPluginHelperProcessName("pythonw")
                   && !suite::LastSessionState::isPluginHelperProcessName("reaper"),
-              "Validators and test hosts do not write the last-session file");
+              "Validators, Python helpers, and test hosts do not write the last-session file");
 #if JUCE_MAC
         suite::LastSessionState settingsProbe(pCold, "OpenAM-NL1");
         check(settingsProbe.standaloneSettingsFile() == juce::File("~/Library/Application Support/OpenAM-NL1.settings"),
@@ -1262,6 +1266,92 @@ int runUiInteractionChecks() {
             }) != relRms.end();
             check(sustainRms > 0.02f && !hasCliff && deepTailWins >= 10 && tailPeak < 1.0e-4f,
                   "ROM 41 + 6v AnalogUnisonEnsemble release fades smoothly through -55..-80 dB to silence");
+        }
+
+        // Dual-board 24-voice polyphony: 2x12 detection, idle board 1 gating, 24-note chord & Mono routing
+        {
+            OpenAmNl1Processor dualProc;
+            dualProc.setPlayConfigDetails(0, 2, 48000.0, 512);
+            dualProc.prepareToPlay(48000.0, 512);
+            check(dualProc.loadRomFile(juce::File(romPath)), "24-voice check loads real NL1 ROM");
+            check(dualProc.getUiSnapshot().detectedVoices == 24,
+                  "Default 12V expansion mode reports 24 voices across two stacked boards");
+
+            // Default ROM 41 is Poly; shortening Amp Release also verifies panel knob mirroring to board 1
+            dualProc.uiSetKnobAdc(nl1::NordLead1Board::ADC_AMP_REL, 0.05f);
+
+            juce::AudioBuffer<float> dbuf(2, 512);
+            auto runBlocks = [&](int count, juce::MidiBuffer& m) {
+                float peak = 0.0f;
+                for (int i = 0; i < count; ++i) {
+                    dbuf.clear();
+                    dualProc.processBlock(dbuf, m);
+                    m.clear();
+                    peak = std::max({ peak, dbuf.getMagnitude(0, 0, 512), dbuf.getMagnitude(1, 0, 512) });
+                }
+                return peak;
+            };
+
+            juce::MidiBuffer dm;
+            runBlocks(36, dm);
+            const uint64_t b1IdleBefore = dualProc.boardDspInstructionsForTesting(1);
+            runBlocks(4, dm);
+            const uint64_t b1IdleAfter = dualProc.boardDspInstructionsForTesting(1);
+            check(b1IdleAfter == b1IdleBefore, "Idle secondary board executes zero DSP instructions");
+
+            // Single note routes to board 0 only, keeping loudness identical to 1 board and board 1 idle
+            dm.addEvent(on(60), 0);
+            const float singlePk = runBlocks(12, dm);
+            dm.addEvent(off(60), 0);
+            runBlocks(40, dm);
+            check(singlePk > 0.02f && dualProc.boardDspInstructionsForTesting(1) == b1IdleAfter,
+                  "Single-voice playback stays on board 0 with board 1 idle");
+
+            // 24-note chord wakes both boards and decays cleanly to silence + idle board 1
+            const uint64_t b0BeforeChord = dualProc.boardDspInstructionsForTesting(0);
+            const uint64_t b1BeforeChord = dualProc.boardDspInstructionsForTesting(1);
+            for (int i = 0; i < 24; ++i)
+                dm.addEvent(on(40 + i), 0);
+            const float chordPk = runBlocks(20, dm);
+            for (int i = 0; i < 24; ++i)
+                dm.addEvent(off(40 + i), 0);
+            runBlocks(80, dm);
+            const float chordTailPk = runBlocks(6, dm);
+            const uint64_t b0AfterChord = dualProc.boardDspInstructionsForTesting(0);
+            const uint64_t b1AfterChord = dualProc.boardDspInstructionsForTesting(1);
+            runBlocks(4, dm);
+            const uint64_t b1ReIdle = dualProc.boardDspInstructionsForTesting(1);
+            std::printf("  24-voice dual board: chord peak=%.4f tail=%.2e b0Ops=%llu b1Ops=%llu b1IdleDelta=%llu\n",
+                        chordPk, chordTailPk,
+                        static_cast<unsigned long long>(b0AfterChord - b0BeforeChord),
+                        static_cast<unsigned long long>(b1AfterChord - b1BeforeChord),
+                        static_cast<unsigned long long>(b1ReIdle - b1AfterChord));
+            check(chordPk > 0.05f && chordTailPk < 1.0e-4f
+                      && b0AfterChord > b0BeforeChord && b1AfterChord > b1BeforeChord
+                      && b1ReIdle == b1AfterChord,
+                  "24-note chord drives both boards, releases without stuck notes, and returns board 1 to idle");
+
+            // Mono mode routes all notes to board 0 while board 1 stays asleep
+            dualProc.uiTapButton(OpenAmNl1Processor::BTN_VOICE_MODE, 45);
+            runBlocks(36, dm);
+            const bool monoLit = (dualProc.getUiSnapshot().ledMask & (1ULL << 21)) != 0;
+            const uint64_t b1BeforeMono = dualProc.boardDspInstructionsForTesting(1);
+            dm.addEvent(on(48), 0);
+            dm.addEvent(on(52), 0);
+            dm.addEvent(on(55), 0);
+            dm.addEvent(on(60), 0);
+            runBlocks(12, dm);
+            dm.addEvent(off(48), 0);
+            dm.addEvent(off(52), 0);
+            dm.addEvent(off(55), 0);
+            dm.addEvent(off(60), 0);
+            runBlocks(12, dm);
+            check(monoLit && dualProc.boardDspInstructionsForTesting(1) == b1BeforeMono,
+                  "Mono voice mode routes notes exclusively to board 0 with board 1 idle");
+
+            dualProc.uiSetExpansion12Voice(false);
+            check(dualProc.getUiSnapshot().detectedVoices == 4,
+                  "4-Voice Stock mode reports 4 voices on a single board");
         }
 
         // A chord with the amp release at maximum, through the Post-FX delay and reverb at their maximums,

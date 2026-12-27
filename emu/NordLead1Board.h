@@ -2,6 +2,7 @@
 #include "Cpu68331.h"
 #include "Dsp56002.h"
 #include "I2cEeprom24C16.h"
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <deque>
@@ -149,6 +150,14 @@ public:
     uint8_t getPwmbTrim() const { return gptPwmb_; }
     int getDetectedVoices() const { return int(readRam16(0x110A3A + 0x3A3E)); }
     bool isDspAudioActive() const { return dsp_[0].isRunning(); }
+    bool hasPendingMidiIn() const noexcept { return sciRxFull_ || !midiInQueue_.empty(); }
+    bool hasActiveVoices() const noexcept {
+        if (dsp_[0].hasActiveVoices())
+            return true;
+        if (!expansion12Voice_)
+            return false;
+        return dsp_[1].hasActiveVoices() || dsp_[2].hasActiveVoices();
+    }
 
 private:
     std::vector<uint8_t> rom_;
@@ -270,6 +279,237 @@ private:
     void tickPit4096();
     void tickMidiUart(int cpuCycles);
     void stepDspChainHalfSample(int32_t& outSample24);
+};
+
+// Routes notes across two stacked 12-voice boards (24 voices) and gates secondary-board stepping.
+class DualBoardRouter {
+public:
+    static constexpr int kNumBoards = 2;
+    static constexpr int kChannels = 16;
+    static constexpr int kNotes = 128;
+    static constexpr int kKeybedKeys = 49;
+    static constexpr float kIdleEnergyThreshold = 1.0e-5f;
+
+    DualBoardRouter() noexcept { reset(); }
+
+    void reset() noexcept {
+        for (auto& ch : noteOwner_) ch.fill(-1);
+        for (auto& ch : lastNoteOwner_) ch.fill(0);
+        keybedOwner_.fill(-1);
+        sustainDown_.fill(false);
+        board1Sustained_.fill(false);
+        heldCount_.fill(0);
+        nextBoard_ = 0;
+        board1TailSamples_ = 0;
+        board1SyncSamples_ = 0;
+    }
+
+    int routeNoteOn(int channel, int note, bool dualEnabled, bool monoToBoard0, int tailArmSamples) noexcept {
+        if (channel < 0 || channel >= kChannels || note < 0 || note >= kNotes)
+            return 0;
+        const size_t ch = size_t(channel);
+        const size_t n = size_t(note);
+        const int existing = noteOwner_[ch][n];
+        if (existing >= 0) {
+            if (existing == 1)
+                armBoard1(ch, tailArmSamples);
+            return existing;
+        }
+
+        const int chosen = pickBoard(dualEnabled, monoToBoard0);
+        noteOwner_[ch][n] = int8_t(chosen);
+        lastNoteOwner_[ch][n] = uint8_t(chosen);
+        ++heldCount_[size_t(chosen)];
+        if (chosen == 1)
+            armBoard1(ch, tailArmSamples);
+        return chosen;
+    }
+
+    int routeNoteOff(int channel, int note, int tailArmSamples) noexcept {
+        if (channel < 0 || channel >= kChannels || note < 0 || note >= kNotes)
+            return 0;
+        const size_t ch = size_t(channel);
+        const size_t n = size_t(note);
+        const int existing = noteOwner_[ch][n];
+        if (existing >= 0) {
+            noteOwner_[ch][n] = -1;
+            if (heldCount_[size_t(existing)] > 0)
+                --heldCount_[size_t(existing)];
+            if (existing == 1)
+                armBoard1(ch, tailArmSamples);
+            return existing;
+        }
+
+        const int fallback = int(lastNoteOwner_[ch][n]);
+        if (fallback == 1 && (board1Sustained_[ch] || board1TailSamples_ > 0))
+            board1TailSamples_ = std::max(board1TailSamples_, tailArmSamples);
+        return fallback;
+    }
+
+    int routeKeybedDown(int key0to48, bool dualEnabled, bool monoToBoard0, int tailArmSamples) noexcept {
+        if (key0to48 < 0 || key0to48 >= kKeybedKeys)
+            return 0;
+        const size_t k = size_t(key0to48);
+        const int existing = keybedOwner_[k];
+        if (existing >= 0) {
+            if (existing == 1)
+                armBoard1(0, tailArmSamples);
+            return existing;
+        }
+
+        const int chosen = pickBoard(dualEnabled, monoToBoard0);
+        keybedOwner_[k] = int8_t(chosen);
+        ++heldCount_[size_t(chosen)];
+        if (chosen == 1)
+            armBoard1(0, tailArmSamples);
+        return chosen;
+    }
+
+    int routeKeybedUp(int key0to48, int tailArmSamples) noexcept {
+        if (key0to48 < 0 || key0to48 >= kKeybedKeys)
+            return 0;
+        const size_t k = size_t(key0to48);
+        const int existing = keybedOwner_[k];
+        if (existing < 0)
+            return 0;
+        keybedOwner_[k] = -1;
+        if (heldCount_[size_t(existing)] > 0)
+            --heldCount_[size_t(existing)];
+        if (existing == 1)
+            armBoard1(0, tailArmSamples);
+        return existing;
+    }
+
+    void setSustain(int channel, bool down, int tailArmSamples) noexcept {
+        if (channel < 0 || channel >= kChannels)
+            return;
+        const size_t ch = size_t(channel);
+        if (down) {
+            sustainDown_[ch] = true;
+            const bool keybedOnB1 = (ch == 0)
+                && std::any_of(keybedOwner_.begin(), keybedOwner_.end(), [](int8_t o) { return o == 1; });
+            const bool noteOnB1 = std::any_of(noteOwner_[ch].begin(), noteOwner_[ch].end(),
+                                              [](int8_t o) { return o == 1; });
+            if (keybedOnB1 || noteOnB1)
+                board1Sustained_[ch] = true;
+            return;
+        }
+        sustainDown_[ch] = false;
+        if (board1Sustained_[ch]) {
+            board1Sustained_[ch] = false;
+            board1TailSamples_ = std::max(board1TailSamples_, tailArmSamples);
+        }
+    }
+
+    template <typename Fn>
+    void releaseChannelNotes(int channelOrNegAll, int tailArmSamples, Fn&& onRelease) noexcept {
+        const int chStart = (channelOrNegAll >= 0 && channelOrNegAll < kChannels) ? channelOrNegAll : 0;
+        const int chEnd = (channelOrNegAll >= 0 && channelOrNegAll < kChannels) ? (channelOrNegAll + 1) : kChannels;
+        bool touchedBoard1 = false;
+        for (int ch = chStart; ch < chEnd; ++ch) {
+            const size_t c = size_t(ch);
+            if (board1Sustained_[c]) {
+                board1Sustained_[c] = false;
+                touchedBoard1 = true;
+            }
+            sustainDown_[c] = false;
+            for (int n = 0; n < kNotes; ++n) {
+                const int owner = noteOwner_[c][size_t(n)];
+                if (owner < 0) continue;
+                noteOwner_[c][size_t(n)] = -1;
+                if (heldCount_[size_t(owner)] > 0)
+                    --heldCount_[size_t(owner)];
+                if (owner == 1)
+                    touchedBoard1 = true;
+                onRelease(owner, ch, n);
+            }
+        }
+        if (touchedBoard1)
+            board1TailSamples_ = std::max(board1TailSamples_, tailArmSamples);
+    }
+
+    template <typename Fn>
+    void releaseAllKeybed(int tailArmSamples, Fn&& onRelease) noexcept {
+        bool touchedBoard1 = false;
+        for (int k = 0; k < kKeybedKeys; ++k) {
+            const int owner = keybedOwner_[size_t(k)];
+            if (owner < 0) continue;
+            keybedOwner_[size_t(k)] = -1;
+            if (heldCount_[size_t(owner)] > 0)
+                --heldCount_[size_t(owner)];
+            if (owner == 1)
+                touchedBoard1 = true;
+            onRelease(owner, k);
+        }
+        if (touchedBoard1)
+            board1TailSamples_ = std::max(board1TailSamples_, tailArmSamples);
+    }
+
+    void markBoard1Sync(int syncSamples) noexcept {
+        board1SyncSamples_ = std::max(board1SyncSamples_, std::max(0, syncSamples));
+    }
+
+    bool shouldStepBoard1(bool dualEnabled, bool board1HasVoices, bool board1PendingMidi,
+                          bool panelButtonHeld) const noexcept {
+        if (!dualEnabled)
+            return false;
+        if (heldCount_[1] > 0 || board1TailSamples_ > 0 || board1SyncSamples_ > 0)
+            return true;
+        if (board1HasVoices || board1PendingMidi || panelButtonHeld)
+            return true;
+        return std::any_of(board1Sustained_.begin(), board1Sustained_.end(), [](bool s) { return s; });
+    }
+
+    void advanceBoard1Counters(int numSamples, float blockPeak, bool board1HasVoices,
+                               int activeTailRefreshSamples) noexcept {
+        if (numSamples <= 0)
+            return;
+        board1SyncSamples_ = std::max(0, board1SyncSamples_ - numSamples);
+        if (heldCount_[1] > 0 || board1HasVoices || blockPeak > kIdleEnergyThreshold) {
+            board1TailSamples_ = std::max(board1TailSamples_, activeTailRefreshSamples);
+            return;
+        }
+        board1TailSamples_ = std::max(0, board1TailSamples_ - numSamples);
+    }
+
+    int boardHeldCount(int boardIdx) const noexcept {
+        if (boardIdx < 0 || boardIdx >= kNumBoards)
+            return 0;
+        return heldCount_[size_t(boardIdx)];
+    }
+
+private:
+    int pickBoard(bool dualEnabled, bool monoToBoard0) noexcept {
+        if (!dualEnabled || monoToBoard0)
+            return 0;
+        if (heldCount_[0] < heldCount_[1]) {
+            nextBoard_ = 1;
+            return 0;
+        }
+        if (heldCount_[1] < heldCount_[0]) {
+            nextBoard_ = 0;
+            return 1;
+        }
+        const int chosen = nextBoard_;
+        nextBoard_ = 1 - chosen;
+        return chosen;
+    }
+
+    void armBoard1(size_t ch, int tailArmSamples) noexcept {
+        board1TailSamples_ = std::max(board1TailSamples_, tailArmSamples);
+        if (sustainDown_[ch])
+            board1Sustained_[ch] = true;
+    }
+
+    std::array<std::array<int8_t, kNotes>, kChannels> noteOwner_{};
+    std::array<std::array<uint8_t, kNotes>, kChannels> lastNoteOwner_{};
+    std::array<int8_t, kKeybedKeys> keybedOwner_{};
+    std::array<bool, kChannels> sustainDown_{};
+    std::array<bool, kChannels> board1Sustained_{};
+    std::array<int, kNumBoards> heldCount_{};
+    int nextBoard_ = 0;
+    int board1TailSamples_ = 0;
+    int board1SyncSamples_ = 0;
 };
 
 } // namespace nl1

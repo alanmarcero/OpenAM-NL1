@@ -63,6 +63,10 @@ if(NL1_BUILD_TESTS)
 
     add_executable(test_presets tests/test_presets.cpp)
     add_test(NAME test_presets COMMAND test_presets WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+
+    add_executable(test_dual_board tests/test_dual_board.cpp)
+    target_link_libraries(test_dual_board PRIVATE nl1_core)
+    add_test(NAME test_dual_board COMMAND test_dual_board)
 endif()
 
 option(NL1_BUILD_PLUGIN "Build JUCE 8 VST3 & Standalone synthesizer plugin" ON)

@@ -114,6 +114,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $vst3Bin = @(Get-ChildItem "build/OpenAMNL1_artefacts/Release/VST3/OpenAM-NL1.vst3/Contents/x86_64-win/*.vst3" -File -ErrorAction Stop)
+          if ($vst3Bin.Count -eq 0 -or ($vst3Bin | Where-Object { $_.Length -le 0 })) { throw "Missing or empty Windows VST3 binary" }
           for ($i = 1; $i -le 6; $i++) {
             try { Invoke-WebRequest -Uri https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip -OutFile pluginval.zip; Expand-Archive pluginval.zip -DestinationPath pluginval; break }
             catch { if ($i -eq 6) { throw }; Start-Sleep -Seconds 10 }
@@ -139,6 +141,8 @@ jobs:
           $o = "OpenAM-NL1-v$v-Windows"
           New-Item -ItemType Directory -Force $o | Out-Null
           Copy-Item -Recurse "$a/VST3/OpenAM-NL1.vst3" $o/
+          $pkgBin = @(Get-ChildItem "$o/OpenAM-NL1.vst3/Contents/x86_64-win/*.vst3" -File -ErrorAction Stop)
+          if ($pkgBin.Count -eq 0 -or ($pkgBin | Where-Object { $_.Length -le 0 })) { throw "Missing or empty packaged Windows VST3 binary" }
           if (Test-Path "$a/CLAP/OpenAM-NL1.clap") { Copy-Item -Recurse "$a/CLAP/OpenAM-NL1.clap" $o/ }
           Copy-Item "$a/Standalone/OpenAM-NL1.exe" $o/
           Copy-Item README.md, LICENSE $o/

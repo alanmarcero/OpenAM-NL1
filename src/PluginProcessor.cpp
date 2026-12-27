@@ -302,6 +302,7 @@ OpenAmNl1Processor::OpenAmNl1Processor()
     : AudioProcessor(BusesProperties()
                          .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       board_(std::make_unique<nl1::NordLead1Board>()),
+      secondaryBoard_(std::make_unique<nl1::NordLead1Board>()),
       apvts_(*this, nullptr, "PARAMS", createParameterLayout()),
       midiCc_(apvts_) {
     for (size_t i = 0; i < kNumKnobParams; ++i) {
@@ -367,6 +368,7 @@ OpenAmNl1Processor::OpenAmNl1Processor()
         board_->sendMidiProgramChange(0, uint8_t(kDefaultFactoryProgram));
         board_->advanceMs(35.0);
         waitForProgramDisplayLocked(*board_, kDefaultFactoryProgram);
+        clonePrimaryToSecondaryLocked();
         publishUiSnapshot();
     }
     if (juce::MessageManager::getInstanceWithoutCreating() != nullptr)
@@ -420,6 +422,35 @@ void OpenAmNl1Processor::pushAllParametersToBoardLocked() {
     board_->setModWheel(modWheelUi_);
 }
 
+void OpenAmNl1Processor::clonePrimaryToSecondaryLocked(int syncSamples) {
+    if (!board_) return;
+    secondaryBoard_ = std::make_unique<nl1::NordLead1Board>(*board_);
+    noteRouter_.reset();
+    if (syncSamples > 0)
+        noteRouter_.markBoard1Sync(syncSamples);
+}
+
+void OpenAmNl1Processor::sendControlMidiToBoards(const uint8_t* bytes, size_t len, int syncSamples) noexcept {
+    if (bytes == nullptr || len == 0 || !board_ || !board_->hasRom()) return;
+    board_->sendMidiMessage(bytes, len);
+    if (secondaryBoard_ && secondaryBoard_->hasRom()) {
+        secondaryBoard_->sendMidiMessage(bytes, len);
+        noteRouter_.markBoard1Sync(syncSamples);
+    }
+}
+
+bool OpenAmNl1Processor::isMonoVoiceModeLocked() const noexcept {
+    if (!board_) return false;
+    const bool monoOrLegato = board_->getLogicalLed(21) || board_->getLogicalLed(22);
+    const bool monoUnison = board_->getLogicalLed(20) && !board_->getLogicalLed(23);
+    return monoOrLegato || monoUnison;
+}
+
+uint64_t OpenAmNl1Processor::boardDspInstructionsForTesting(int boardIdx) const noexcept {
+    if (boardIdx < 0 || boardIdx >= kNumBoards) return 0;
+    return snapTripleBuf_.copyLatest().boardDspInstructions[size_t(boardIdx)];
+}
+
 bool OpenAmNl1Processor::loadRomBytesInternal(const uint8_t* data, size_t len,
                                               const juce::String& label, const juce::File& sourceFile,
                                               bool loadDefaultPatch, bool bootNow) {
@@ -462,6 +493,7 @@ bool OpenAmNl1Processor::loadRomBytesInternal(const uint8_t* data, size_t len,
         } else {
             pushAllParametersToBoardLocked();
         }
+        clonePrimaryToSecondaryLocked();
         midiOutFramer_.reset();
         {
             std::lock_guard<std::mutex> ml(metaMutex_);
@@ -551,6 +583,11 @@ bool OpenAmNl1Processor::sendSysexBytes(const uint8_t* bytes, size_t len, bool m
         const juce::ScopedLock sl(boardLock_);
         if (board_ && board_->hasRom()) {
             streamSysexLocked(*board_, bytes, len, turbo);
+            if (secondaryBoard_ && secondaryBoard_->hasRom()) {
+                streamSysexLocked(*secondaryBoard_, bytes, len, turbo);
+                const int syncSamples = (len > kNl1ProgFrameBytes) ? bankSysexSyncSamples_ : patchSysexSyncSamples_;
+                noteRouter_.markBoard1Sync(syncSamples);
+            }
             publishUiSnapshot();
             ok = true;
         }
@@ -647,6 +684,12 @@ juce::String OpenAmNl1Processor::getRomCrc32Hex() const {
 
 void OpenAmNl1Processor::prepareToPlay(double sampleRate, int) {
     currentSampleRate_ = (sampleRate >= 8000.0) ? sampleRate : 48000.0;
+    syncWindowSamples_ = std::max(1, int(std::lround(currentSampleRate_ * 0.08)));
+    programSyncSamples_ = std::max(1, int(std::lround(currentSampleRate_ * 0.16)));
+    tailArmSamples_ = std::max(1, int(std::lround(currentSampleRate_ * 0.15)));
+    tailRefreshSamples_ = std::max(1, int(std::lround(currentSampleRate_ * 0.10)));
+    patchSysexSyncSamples_ = std::max(1, int(std::lround(currentSampleRate_ * 0.15)));
+    bankSysexSyncSamples_ = std::max(1, int(std::lround(currentSampleRate_ * 1.00)));
     analogUnison_.prepare(currentSampleRate_);
     safetyLimiter_.prepare(currentSampleRate_);
     postFx_.prepare(currentSampleRate_);
@@ -663,6 +706,8 @@ void OpenAmNl1Processor::prepareToPlay(double sampleRate, int) {
         const juce::ScopedLock sl(boardLock_);
         if (board_)
             board_->setHostSampleRate(currentSampleRate_);
+        if (secondaryBoard_)
+            secondaryBoard_->setHostSampleRate(currentSampleRate_);
     }
     boardSwapBusy_.store(false, std::memory_order_release);
 }
@@ -678,20 +723,28 @@ void OpenAmNl1Processor::releaseTrackedNotes(int channelOrNegAll) noexcept {
     // alone, so explicitly emit Note Off + Sustain Off for every tracked active note.
     const int chStart = (channelOrNegAll >= 0 && channelOrNegAll < 16) ? channelOrNegAll : 0;
     const int chEnd   = (channelOrNegAll >= 0 && channelOrNegAll < 16) ? (channelOrNegAll + 1) : 16;
+    const bool secondaryReady = secondaryBoard_ && secondaryBoard_->hasRom();
     for (int ch = chStart; ch < chEnd; ++ch) {
-        uint64_t lo = activeNotesChLo_[size_t(ch)];
-        uint64_t hi = activeNotesChHi_[size_t(ch)];
-        if (board_ && board_->hasRom()) {
+        if (board_ && board_->hasRom())
             board_->sendMidiCC(uint8_t(ch), 64, 0);
-            for (int n = 0; lo != 0 && n < 64; ++n, lo >>= 1) {
-                if (lo & 1ULL) board_->sendMidiNoteOff(uint8_t(ch), uint8_t(n), 0);
-            }
-            for (int n = 0; hi != 0 && n < 64; ++n, hi >>= 1) {
-                if (hi & 1ULL) board_->sendMidiNoteOff(uint8_t(ch), uint8_t(64 + n), 0);
-            }
-        }
+        if (secondaryReady)
+            secondaryBoard_->sendMidiCC(uint8_t(ch), 64, 0);
         activeNotesChLo_[size_t(ch)] = 0;
         activeNotesChHi_[size_t(ch)] = 0;
+    }
+    noteRouter_.releaseChannelNotes(channelOrNegAll, tailArmSamples_, [this](int bIdx, int ch, int note) {
+        auto* target = board_.get();
+        if (bIdx == 1) target = secondaryBoard_.get();
+        if (target != nullptr && target->hasRom())
+            target->sendMidiNoteOff(uint8_t(ch), uint8_t(note), 0);
+    });
+    if (channelOrNegAll < 0) {
+        noteRouter_.releaseAllKeybed(tailArmSamples_, [this](int bIdx, int key) {
+            auto* target = board_.get();
+            if (bIdx == 1) target = secondaryBoard_.get();
+            if (target != nullptr && target->hasRom())
+                target->setKeybedKey(key, false, 0);
+        });
     }
     if (chStart == 0 && chEnd == 16) {
         activeNotesLo_ = 0;
@@ -714,12 +767,10 @@ void OpenAmNl1Processor::reset() {
         releaseTrackedNotes(-1);
         uiActiveNotesLoShadow_.store(0, std::memory_order_relaxed);
         uiActiveNotesHiShadow_.store(0, std::memory_order_relaxed);
-        if (board_ && board_->hasRom()) {
-            const uint8_t cc120[3] = { 0xB0, 120, 0 };
-            const uint8_t cc123[3] = { 0xB0, 123, 0 };
-            board_->sendMidiMessage(cc120, 3);
-            board_->sendMidiMessage(cc123, 3);
-        }
+        const uint8_t cc120[3] = { 0xB0, 120, 0 };
+        const uint8_t cc123[3] = { 0xB0, 123, 0 };
+        sendControlMidiToBoards(cc120, 3, syncWindowSamples_);
+        sendControlMidiToBoards(cc123, 3, syncWindowSamples_);
         midiOutFramer_.reset();
     }
     boardSwapBusy_.store(false, std::memory_order_release);
@@ -743,6 +794,9 @@ void OpenAmNl1Processor::drainUiCommandsOnAudio() noexcept {
     HwCommand cmd;
     while (uiCmdQueue_.pop(cmd)) {
         if (!board_) continue;
+        const bool dualEnabled = board_->isExpansion12Voice()
+                              && secondaryBoard_ != nullptr
+                              && secondaryBoard_->hasRom();
         switch (cmd.kind) {
         case HwCmdKind::PressButton: {
             const int bit = cmd.arg1;
@@ -755,6 +809,10 @@ void OpenAmNl1Processor::drainUiCommandsOnAudio() noexcept {
                 ++i;
             }
             board_->setButton(bit, pressed);
+            if (secondaryBoard_) {
+                secondaryBoard_->setButton(bit, pressed);
+                noteRouter_.markBoard1Sync(syncWindowSamples_);
+            }
             break;
         }
         case HwCmdKind::TapButton: {
@@ -762,6 +820,10 @@ void OpenAmNl1Processor::drainUiCommandsOnAudio() noexcept {
             const int holdMs = std::clamp(cmd.arg2, 10, 500);
             const int holdSamples = std::max(1, int(std::lround(currentSampleRate_ * double(holdMs) * 0.001)));
             board_->setButton(bit, true);
+            if (secondaryBoard_) {
+                secondaryBoard_->setButton(bit, true);
+                noteRouter_.markBoard1Sync(syncWindowSamples_);
+            }
             bool updated = false;
             for (int i = 0; i < activeTapCount_; ++i) {
                 if (activeTaps_[size_t(i)].bit == bit) {
@@ -774,23 +836,45 @@ void OpenAmNl1Processor::drainUiCommandsOnAudio() noexcept {
                 activeTaps_[size_t(activeTapCount_++)] = { bit, holdSamples };
             break;
         }
-        case HwCmdKind::SetKnobAdc:
-            board_->setKnobNorm(cmd.arg1, std::clamp(cmd.fval, 0.0f, 1.0f));
+        case HwCmdKind::SetKnobAdc: {
+            const float val = std::clamp(cmd.fval, 0.0f, 1.0f);
+            board_->setKnobNorm(cmd.arg1, val);
+            if (secondaryBoard_) {
+                secondaryBoard_->setKnobNorm(cmd.arg1, val);
+                noteRouter_.markBoard1Sync(syncWindowSamples_);
+            }
             break;
+        }
         case HwCmdKind::SetPitchStick:
             pitchStickUi_ = std::clamp(cmd.fval, -1.0f, 1.0f);
             board_->setPitchStick(pitchStickUi_);
+            if (secondaryBoard_) {
+                secondaryBoard_->setPitchStick(pitchStickUi_);
+                noteRouter_.markBoard1Sync(syncWindowSamples_);
+            }
             break;
         case HwCmdKind::SetModWheel:
             modWheelUi_ = std::clamp(cmd.fval, 0.0f, 1.0f);
             board_->setModWheel(modWheelUi_);
+            if (secondaryBoard_) {
+                secondaryBoard_->setModWheel(modWheelUi_);
+                noteRouter_.markBoard1Sync(syncWindowSamples_);
+            }
             break;
         case HwCmdKind::SetKeybedKey: {
             const int k = std::clamp(cmd.arg1, 0, 48);
             const bool down = (cmd.arg2 > 0);
             const uint8_t vel = uint8_t(std::clamp(cmd.arg2, 1, 127));
-            if (board_->hasRom())
-                board_->setKeybedKey(k, down, vel);
+            if (board_->hasRom()) {
+                int targetIdx = 0;
+                if (down)
+                    targetIdx = noteRouter_.routeKeybedDown(k, dualEnabled, isMonoVoiceModeLocked(), tailArmSamples_);
+                if (!down)
+                    targetIdx = noteRouter_.routeKeybedUp(k, tailArmSamples_);
+                auto* target = board_.get();
+                if (targetIdx == 1 && secondaryBoard_) target = secondaryBoard_.get();
+                target->setKeybedKey(k, down, vel);
+            }
             const int midiNote = 36 + k;
             if (down) {
                 if (midiNote < 64) activeNotesLo_ |= (1ULL << midiNote);
@@ -806,8 +890,18 @@ void OpenAmNl1Processor::drainUiCommandsOnAudio() noexcept {
             const bool down = (cmd.arg2 > 0);
             const uint8_t vel = uint8_t(std::clamp(cmd.arg2, 1, 127));
             if (board_->hasRom()) {
-                if (down) board_->sendMidiNoteOn(0, uint8_t(n), vel);
-                else board_->sendMidiNoteOff(0, uint8_t(n), 0);
+                if (down) {
+                    const int targetIdx = noteRouter_.routeNoteOn(0, n, dualEnabled, isMonoVoiceModeLocked(), tailArmSamples_);
+                    auto* target = board_.get();
+                    if (targetIdx == 1 && secondaryBoard_) target = secondaryBoard_.get();
+                    target->sendMidiNoteOn(0, uint8_t(n), vel);
+                }
+                if (!down) {
+                    const int targetIdx = noteRouter_.routeNoteOff(0, n, tailArmSamples_);
+                    auto* target = board_.get();
+                    if (targetIdx == 1 && secondaryBoard_) target = secondaryBoard_.get();
+                    target->sendMidiNoteOff(0, uint8_t(n), 0);
+                }
             }
             if (down) {
                 if (n < 64) { activeNotesLo_ |= (1ULL << n); activeNotesChLo_[0] |= (1ULL << n); }
@@ -823,18 +917,20 @@ void OpenAmNl1Processor::drainUiCommandsOnAudio() noexcept {
             currentProgram_.store(p, std::memory_order_relaxed);
             if (board_->hasRom())
                 board_->sendMidiProgramChange(0, uint8_t(p));
+            if (secondaryBoard_ && secondaryBoard_->hasRom()) {
+                secondaryBoard_->sendMidiProgramChange(0, uint8_t(p));
+                noteRouter_.markBoard1Sync(programSyncSamples_);
+            }
             break;
         }
         case HwCmdKind::Panic: {
             releaseTrackedNotes(-1);
             uiActiveNotesLoShadow_.store(0, std::memory_order_relaxed);
             uiActiveNotesHiShadow_.store(0, std::memory_order_relaxed);
-            if (board_->hasRom()) {
-                const uint8_t cc120[3] = { 0xB0, 120, 0 };
-                const uint8_t cc123[3] = { 0xB0, 123, 0 };
-                board_->sendMidiMessage(cc120, 3);
-                board_->sendMidiMessage(cc123, 3);
-            }
+            const uint8_t cc120[3] = { 0xB0, 120, 0 };
+            const uint8_t cc123[3] = { 0xB0, 123, 0 };
+            sendControlMidiToBoards(cc120, 3, syncWindowSamples_);
+            sendControlMidiToBoards(cc123, 3, syncWindowSamples_);
             break;
         }
         }
@@ -853,11 +949,22 @@ void OpenAmNl1Processor::syncHostMidiClock(int numSamples) noexcept {
             playing = pos->getIsPlaying();
         }
     }
+    const bool dualEnabled = board_->isExpansion12Voice()
+                          && secondaryBoard_ != nullptr
+                          && secondaryBoard_->hasRom();
+    const bool panelHeld = activeTapCount_ > 0 || board_->getButtonMask() != 0;
+    const bool mirrorClockToBoard1 = noteRouter_.shouldStepBoard1(
+        dualEnabled,
+        dualEnabled && secondaryBoard_->hasActiveVoices(),
+        dualEnabled && secondaryBoard_->hasPendingMidiIn(),
+        panelHeld);
     if (playing && !hostWasPlaying_) {
         board_->sendMidiByte(0xFA); // MIDI Start
+        if (mirrorClockToBoard1) secondaryBoard_->sendMidiByte(0xFA);
         midiClockAccumSamples_ = 0.0;
     } else if (!playing && hostWasPlaying_) {
         board_->sendMidiByte(0xFC); // MIDI Stop
+        if (mirrorClockToBoard1) secondaryBoard_->sendMidiByte(0xFC);
     }
     hostWasPlaying_ = playing;
 
@@ -867,6 +974,7 @@ void OpenAmNl1Processor::syncHostMidiClock(int numSamples) noexcept {
         while (midiClockAccumSamples_ >= samplesPerClock) {
             midiClockAccumSamples_ -= samplesPerClock;
             board_->sendMidiByte(0xF8); // 24 PPQ MIDI Timing Clock
+            if (mirrorClockToBoard1) secondaryBoard_->sendMidiByte(0xF8);
         }
     }
 }
@@ -924,13 +1032,42 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
         }
     }
 
+    const bool dualEnabled = board_->isExpansion12Voice()
+                          && secondaryBoard_ != nullptr
+                          && secondaryBoard_->hasRom();
+
     // Deliver incoming host MIDI events and button tap releases at sample-accurate sub-block boundaries
     int cursor = 0;
     auto renderSegment = [&](int targetPos) {
+        constexpr int kMixChunk = 512;
+        float board1L[kMixChunk];
+        float board1R[kMixChunk];
         while (cursor < targetPos) {
             const int remaining = targetPos - cursor;
-            const int step = nextTapExpirySampleLocked(remaining);
-            board_->renderAudio(outL + cursor, (outR != outL) ? (outR + cursor) : nullptr, step);
+            const int step = std::min(kMixChunk, nextTapExpirySampleLocked(remaining));
+            float* segL = outL + cursor;
+            float* segR = (outR != outL) ? (outR + cursor) : nullptr;
+            board_->renderAudio(segL, segR, step);
+
+            const bool panelHeld = activeTapCount_ > 0 || board_->getButtonMask() != 0;
+            const bool stepBoard1 = noteRouter_.shouldStepBoard1(
+                dualEnabled,
+                dualEnabled && secondaryBoard_->hasActiveVoices(),
+                dualEnabled && secondaryBoard_->hasPendingMidiIn(),
+                panelHeld);
+            if (stepBoard1) {
+                secondaryBoard_->renderAudio(board1L, (segR != nullptr) ? board1R : nullptr, step);
+                float b1Peak = 0.0f;
+                for (int i = 0; i < step; ++i) {
+                    segL[i] += board1L[i];
+                    b1Peak = std::max(b1Peak, std::fabs(board1L[i]));
+                    if (segR != nullptr) {
+                        segR[i] += board1R[i];
+                        b1Peak = std::max(b1Peak, std::fabs(board1R[i]));
+                    }
+                }
+                noteRouter_.advanceBoard1Counters(step, b1Peak, secondaryBoard_->hasActiveVoices(), tailRefreshSamples_);
+            }
             cursor += step;
             advanceTapsLocked(step);
         }
@@ -955,21 +1092,31 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
             activeBundledSlot_.store(-1, std::memory_order_relaxed);
             midiCc_.clearPerformance();
             board_->sendMidiProgramChange(0, uint8_t(pc));
+            if (secondaryBoard_ && secondaryBoard_->hasRom()) {
+                secondaryBoard_->sendMidiProgramChange(0, uint8_t(pc));
+                noteRouter_.markBoard1Sync(programSyncSamples_);
+            }
             continue;
         }
 
         if (msg.isControllerOfType(121)) {
             midiCc_.clearPerformance();
+            const int ch = std::clamp(msg.getChannel() - 1, 0, 15);
+            noteRouter_.setSustain(ch, false, tailArmSamples_);
             const uint8_t raw121[3] = { 0xB0, 121, 0 };
-            board_->sendMidiMessage(raw121, 3);
+            sendControlMidiToBoards(raw121, 3, syncWindowSamples_);
             continue;
         }
 
         if (msg.isController() && midiCc_.applyCc(msg.getControllerNumber(), msg.getControllerValue())) {
             for (size_t i = 0; i < kNumKnobParams; ++i) {
-                board_->setKnobNorm(kKnobParams[i].adcCh,
-                                    MidiCcMapping::valueForEntry(knobCcEntries_[i], knobRawPtrs_[i]));
+                const float eff = MidiCcMapping::valueForEntry(knobCcEntries_[i], knobRawPtrs_[i]);
+                board_->setKnobNorm(kKnobParams[i].adcCh, eff);
+                if (secondaryBoard_)
+                    secondaryBoard_->setKnobNorm(kKnobParams[i].adcCh, eff);
             }
+            if (secondaryBoard_)
+                noteRouter_.markBoard1Sync(syncWindowSamples_);
             lastSession_.markDirty();
             continue;
         }
@@ -981,7 +1128,10 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
                 static_cast<suite::ScaleLockType>(rtSettingsAudio_.scaleLockType));
             const int vel = suite::shapeVelocity127(msg.getVelocity(), rtSettingsAudio_.velocityCurve);
             const uint8_t ch = uint8_t(std::clamp(msg.getChannel() - 1, 0, 15));
-            board_->sendMidiNoteOn(ch, uint8_t(lockedNote), uint8_t(vel));
+            const int targetIdx = noteRouter_.routeNoteOn(ch, lockedNote, dualEnabled, isMonoVoiceModeLocked(), tailArmSamples_);
+            auto* target = board_.get();
+            if (targetIdx == 1 && secondaryBoard_) target = secondaryBoard_.get();
+            target->sendMidiNoteOn(ch, uint8_t(lockedNote), uint8_t(vel));
             if (lockedNote >= 0 && lockedNote < 64) { activeNotesLo_ |= (1ULL << lockedNote); activeNotesChLo_[ch] |= (1ULL << lockedNote); }
             else if (lockedNote >= 64 && lockedNote < 128) { activeNotesHi_ |= (1ULL << (lockedNote - 64)); activeNotesChHi_[ch] |= (1ULL << (lockedNote - 64)); }
             continue;
@@ -992,7 +1142,10 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
                 rtSettingsAudio_.scaleLockRoot,
                 static_cast<suite::ScaleLockType>(rtSettingsAudio_.scaleLockType));
             const uint8_t ch = uint8_t(std::clamp(msg.getChannel() - 1, 0, 15));
-            board_->sendMidiNoteOff(ch, uint8_t(lockedNote), 0);
+            const int targetIdx = noteRouter_.routeNoteOff(ch, lockedNote, tailArmSamples_);
+            auto* target = board_.get();
+            if (targetIdx == 1 && secondaryBoard_) target = secondaryBoard_.get();
+            target->sendMidiNoteOff(ch, uint8_t(lockedNote), 0);
             if (lockedNote >= 0 && lockedNote < 64) { activeNotesLo_ &= ~(1ULL << lockedNote); activeNotesChLo_[ch] &= ~(1ULL << lockedNote); }
             else if (lockedNote >= 64 && lockedNote < 128) { activeNotesHi_ &= ~(1ULL << (lockedNote - 64)); activeNotesChHi_[ch] &= ~(1ULL << (lockedNote - 64)); }
             continue;
@@ -1001,9 +1154,13 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
         const uint8_t* raw = msg.getRawData();
         const int sz = msg.getRawDataSize();
         if (sz > 0) {
-            board_->sendMidiMessage(raw, size_t(sz));
+            const int ch = std::clamp(msg.getChannel() - 1, 0, 15);
+            if (msg.isController() && msg.getControllerNumber() == 64)
+                noteRouter_.setSustain(ch, msg.getControllerValue() >= 64, tailArmSamples_);
+            const bool isSysEx = msg.isSysEx();
+            const int syncSamples = isSysEx ? patchSysexSyncSamples_ : syncWindowSamples_;
+            sendControlMidiToBoards(raw, size_t(sz), syncSamples);
             if (msg.isAllNotesOff() || msg.isAllSoundOff()) {
-                const int ch = std::clamp(msg.getChannel() - 1, 0, 15);
                 releaseTrackedNotes(ch);
                 if (msg.isAllSoundOff()) {
                     analogUnison_.reset();
@@ -1097,8 +1254,15 @@ void OpenAmNl1Processor::processBlockBypassed(juce::AudioBuffer<float>& buffer, 
 void OpenAmNl1Processor::publishUiSnapshot() noexcept {
     auto& s = snapTripleBuf_.writeSlot();
     s.romLoaded = board_ && board_->hasRom();
-    s.expansion12Voice = board_ ? board_->isExpansion12Voice() : true;
-    s.detectedVoices = s.romLoaded ? board_->getDetectedVoices() : 0;
+    s.expansion12Voice = true;
+    if (board_)
+        s.expansion12Voice = board_->isExpansion12Voice();
+    int board0Voices = 0;
+    if (s.romLoaded)
+        board0Voices = board_->getDetectedVoices();
+    const bool dualActive = s.romLoaded && s.expansion12Voice && secondaryBoard_ && secondaryBoard_->hasRom();
+    s.detectedVoices = dualActive ? (board0Voices * kNumBoards) : board0Voices;
+    s.boardDspInstructions.fill(0);
 
     if (s.romLoaded) {
         s.displayRaw[0] = board_->getDisplayDigitRaw(0);
@@ -1111,9 +1275,15 @@ void OpenAmNl1Processor::publishUiSnapshot() noexcept {
             if (board_->getLogicalLed(i)) lm |= (1ULL << i);
         }
         s.ledMask = lm;
-        s.dspInstructions = board_->dsp(0).getTotalInstructions()
-                          + board_->dsp(1).getTotalInstructions()
-                          + board_->dsp(2).getTotalInstructions();
+        s.boardDspInstructions[0] = board_->dsp(0).getTotalInstructions()
+                                  + board_->dsp(1).getTotalInstructions()
+                                  + board_->dsp(2).getTotalInstructions();
+        if (secondaryBoard_ && secondaryBoard_->hasRom()) {
+            s.boardDspInstructions[1] = secondaryBoard_->dsp(0).getTotalInstructions()
+                                      + secondaryBoard_->dsp(1).getTotalInstructions()
+                                      + secondaryBoard_->dsp(2).getTotalInstructions();
+        }
+        s.dspInstructions = s.boardDspInstructions[0] + s.boardDspInstructions[1];
     } else {
         s.displayRaw[0] = 0;
         s.displayRaw[1] = 0;
@@ -1219,6 +1389,10 @@ bool OpenAmNl1Processor::advanceTapsLocked(int samples) noexcept {
         if (activeTaps_[size_t(i)].samplesLeft <= 0) {
             const int bit = activeTaps_[size_t(i)].bit;
             if (board_) board_->setButton(bit, false);
+            if (secondaryBoard_) {
+                secondaryBoard_->setButton(bit, false);
+                noteRouter_.markBoard1Sync(syncWindowSamples_);
+            }
             uiButtonMaskShadow_.fetch_and(~(1u << bit), std::memory_order_relaxed);
             activeTaps_[size_t(i)] = activeTaps_[size_t(--activeTapCount_)];
             expired = true;
@@ -1312,6 +1486,7 @@ void OpenAmNl1Processor::uiSetExpansion12Voice(bool enable12v) {
                 board_->advanceMs(35.0);
                 pushAllParametersToBoardLocked();
             }
+            clonePrimaryToSecondaryLocked();
             publishUiSnapshot();
         }
     }
@@ -1344,6 +1519,10 @@ void OpenAmNl1Processor::uiHardReset(bool authenticColdBoot) {
                 }
                 pushAllParametersToBoardLocked();
             }
+            int coldBootSync = 0;
+            if (authenticColdBoot)
+                coldBootSync = int(std::lround(currentSampleRate_ * 6.5));
+            clonePrimaryToSecondaryLocked(coldBootSync);
             publishUiSnapshot();
         }
     }
@@ -1574,6 +1753,7 @@ void OpenAmNl1Processor::setStateInformation(const void* data, int sizeInBytes) 
                     }
                     board_->advanceMs(15.0);
                 }
+                clonePrimaryToSecondaryLocked();
                 publishUiSnapshot();
             }
         }
