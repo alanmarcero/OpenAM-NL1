@@ -1477,6 +1477,40 @@ int runUiInteractionChecks() {
         panel.mouseMove(makeSyntheticMouse(&panel, panel.utilButtonBounds("load_rom").getCentre()));
         panel.onHoverInfo = savedHover;
         check(utilHoverName.isNotEmpty(), "Utility strip buttons populate HoverInfoBar");
+
+        const auto& edChildren = ed->getChildren();
+        const auto hoverIt = std::find_if(edChildren.begin(), edChildren.end(), [](juce::Component* c) {
+            return dynamic_cast<suite::HoverInfoBar*>(c) != nullptr;
+        });
+        suite::HoverInfoBar* hoverBar = nullptr;
+        if (hoverIt != edChildren.end())
+            hoverBar = dynamic_cast<suite::HoverInfoBar*>(*hoverIt);
+        const juce::String expectedVer = "v" JucePlugin_VersionString;
+        check(hoverBar != nullptr && hoverBar->versionText() == expectedVer,
+              "HoverInfoBar defaults to v<JucePlugin_VersionString>");
+        if (hoverBar != nullptr) {
+            const int barW = hoverBar->getWidth();
+            const int barH = hoverBar->getHeight();
+            juce::Image withVer(juce::Image::ARGB, barW, barH, true);
+            { juce::Graphics g(withVer); hoverBar->paintEntireComponent(g, false); }
+            hoverBar->setVersionText({});
+            juce::Image withoutVer(juce::Image::ARGB, barW, barH, true);
+            { juce::Graphics g(withoutVer); hoverBar->paintEntireComponent(g, false); }
+            hoverBar->setVersionText(expectedVer);
+
+            const juce::Image::BitmapData bmWith(withVer, juce::Image::BitmapData::readOnly);
+            const juce::Image::BitmapData bmWithout(withoutVer, juce::Image::BitmapData::readOnly);
+            const int midY = barH / 2;
+            const int verX = std::max(0, barW - 8 - 18 - 60);
+            const int verSpan = std::max(0, barW - 8 - 18 - verX) * bmWith.pixelStride;
+            const int gripX = std::max(0, barW - 18);
+            const int gripSpan = (barW - gripX) * bmWith.pixelStride;
+            const bool drewVersion = verSpan > 0
+                && std::memcmp(bmWith.getPixelPointer(verX, midY), bmWithout.getPixelPointer(verX, midY), size_t(verSpan)) != 0;
+            const bool gripClear = gripSpan > 0
+                && std::memcmp(bmWith.getPixelPointer(gripX, midY), bmWithout.getPixelPointer(gripX, midY), size_t(gripSpan)) == 0;
+            check(drewVersion && gripClear, "HoverInfoBar paints version text clear of the 18 px resize grip");
+        }
     }
 
     // WavDragButton ignores right-click / Alt-click drag

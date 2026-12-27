@@ -1,5 +1,8 @@
 # OpenAM-NL1 changes
 
+## 1.4.10
+- Displayed the plugin version in the bottom-right corner of the hover info bar, clear of hover text and the corner resize grip.
+
 ## 1.4.9
 - Raised default polyphony to 24 voices by stacking two 12-voice expansion boards with least-busy/round-robin note routing, per-channel Note Off tracking, Mono/Legato/Unison routing to the primary board, identical single-voice loudness, and idle gating on the secondary board.
 - Excluded `python`, `python3*`, and `pythonw` helper processes from writing `LastSessionState`.
