@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <deque>
 #include <string>
 #include <vector>
 
@@ -129,6 +128,7 @@ public:
     // Front Panel Hardware Outputs (driven LIVE by MC68331 0x202008 / 0x20200C latches!)
     // Returns active-high 7-segment bitmask: bit7=A, 6=B, 5=C, 4=D, 3=E, 2=F, 1=G, 0=DP
     uint8_t getDisplayDigitRaw(int digit0or1) const { return displayDigits_[digit0or1 & 1]; }
+    void formatDisplayText(char out[8]) const noexcept;
     std::string getDisplayText() const;
 
     // Raw 6 column bytes of panel LEDs (active-high: 1 = LED lit)
@@ -150,7 +150,7 @@ public:
     uint8_t getPwmbTrim() const { return gptPwmb_; }
     int getDetectedVoices() const { return int(readRam16(0x110A3A + 0x3A3E)); }
     bool isDspAudioActive() const { return dsp_[0].isRunning(); }
-    bool hasPendingMidiIn() const noexcept { return sciRxFull_ || !midiInQueue_.empty(); }
+    bool hasPendingMidiIn() const noexcept { return sciRxFull_ || (midiInHead_ != midiInTail_); }
     bool hasActiveVoices() const noexcept {
         if (dsp_[0].hasActiveVoices())
             return true;
@@ -187,9 +187,16 @@ private:
     uint16_t sciScsr_ = 0x0180; // TDRE (bit 8) + TC (bit 7) set initially
     uint8_t  sciRxByte_ = 0;
     bool     sciRxFull_ = false;
-    std::deque<uint8_t> midiInQueue_;
-    std::deque<uint8_t> midiOutQueue_;
+    static constexpr size_t kMidiInRingCap = 16384;
+    static constexpr size_t kMidiOutRingCap = 4096;
+    std::array<uint8_t, kMidiInRingCap> midiInRing_{};
+    size_t   midiInHead_ = 0;
+    size_t   midiInTail_ = 0;
+    std::array<uint8_t, kMidiOutRingCap> midiOutRing_{};
+    size_t   midiOutHead_ = 0;
+    size_t   midiOutTail_ = 0;
     double   midiRxCyclesAccum_ = 0.0;
+    bool     cpuTimingDirty_ = false;
 
     // GPT (0xFFF900)
     uint8_t  gptDdrGp_ = 0;
@@ -217,6 +224,7 @@ private:
         int  delayTicks = 0;
     };
     std::array<KeyState, 56> keys_{};
+    int pendingKeyTravelCount_ = 0;
 
     // Timing & resampling
     double hostSampleRate_ = 48000.0;
@@ -231,24 +239,34 @@ private:
     int32_t dspIdleR_[3]{};
     // 12th-order Chebyshev Type II anti-aliasing reconstruction filter (native DSP rate -> host rate)
     static constexpr int kReconSections = 6;
-    struct Bq2 {
-        double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0, z1 = 0.0, z2 = 0.0;
-        void reset() noexcept { z1 = z2 = 0.0; }
-        inline double process(double x) noexcept {
-            const double y = b0 * x + z1;
-            z1 = b1 * x - a1 * y + z2;
-            z2 = b2 * x - a2 * y;
+    struct ReconSection {
+        double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0;
+        double z1[2]{ 0.0, 0.0 };
+        double z2[2]{ 0.0, 0.0 };
+        void reset() noexcept { z1[0] = z1[1] = z2[0] = z2[1] = 0.0; }
+        inline double processMono(double x) noexcept {
+            const double y = b0 * x + z1[0];
+            z1[0] = b1 * x - a1 * y + z2[0];
+            z2[0] = b2 * x - a2 * y;
             return y;
         }
-        inline void flushDenormals() noexcept {
-            if (z1 > -1e-24 && z1 < 1e-24) z1 = 0.0;
-            if (z2 > -1e-24 && z2 < 1e-24) z2 = 0.0;
+        inline void flushDenormals(bool stereo) noexcept {
+            if (z1[0] > -1e-24 && z1[0] < 1e-24) z1[0] = 0.0;
+            if (z2[0] > -1e-24 && z2[0] < 1e-24) z2[0] = 0.0;
+            if (!stereo) return;
+            if (z1[1] > -1e-24 && z1[1] < 1e-24) z1[1] = 0.0;
+            if (z2[1] > -1e-24 && z2[1] < 1e-24) z2[1] = 0.0;
         }
     };
-    Bq2 reconL_[kReconSections]{};
-    Bq2 reconR_[kReconSections]{};
+    ReconSection recon_[kReconSections]{};
     bool reconActive_ = false;
     bool reconMonoSynced_ = true;
+    int32_t reconPrevL24_ = 0x7FFFFFFF;
+    int32_t reconPrevR24_ = 0x7FFFFFFF;
+    uint32_t reconConstRun_ = 0;
+    bool reconSettled_ = false;
+    float reconSettledL_ = 0.0f;
+    float reconSettledR_ = 0.0f;
     void updateReconFilter();
     // 4-point Hermite resampler history (stereo)
     float histL_[4]{};

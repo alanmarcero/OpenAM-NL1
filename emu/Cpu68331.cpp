@@ -1268,4 +1268,23 @@ int Cpu68331::step() {
     return cycles;
 }
 
+int Cpu68331::stepBatch(int maxCycles, const bool* abortFlag) {
+    if (maxCycles <= 0)
+        return 0;
+    if (stopped) {
+        const int aligned = ((maxCycles + 3) >> 2) << 2;
+        totalCycles += uint64_t(aligned);
+        return aligned;
+    }
+    int elapsed = 0;
+    if (abortFlag != nullptr) {
+        while (elapsed < maxCycles && !stopped && !*abortFlag)
+            elapsed += step();
+        return elapsed;
+    }
+    while (elapsed < maxCycles && !stopped)
+        elapsed += step();
+    return elapsed;
+}
+
 } // namespace nl1

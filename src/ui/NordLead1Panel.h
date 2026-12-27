@@ -160,6 +160,7 @@ private:
     std::vector<float> lastKnobVals_;
     mutable juce::Rectangle<int> lastHudRect_;
     uint64_t lastUiHash_ = 0;
+    uint32_t lastUnisonPlateState_ = 0xFFFFFFFFu;
     bool hasUiHash_ = false;
 
     std::vector<KnobItem> knobs_;

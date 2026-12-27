@@ -3,6 +3,10 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#define NL1_HAS_SSE2 1
+#endif
 
 namespace nl1 {
 
@@ -45,11 +49,13 @@ NordLead1Board::NordLead1Board(const NordLead1Board& other)
       simCspar0_(other.simCspar0_), simCspar1_(other.simCspar1_),
       qsmQmcr_(other.qsmQmcr_), qsmQilrQivr_(other.qsmQilrQivr_), sciSccr0_(other.sciSccr0_), sciSccr1_(other.sciSccr1_),
       sciScsr_(other.sciScsr_), sciRxByte_(other.sciRxByte_), sciRxFull_(other.sciRxFull_),
-      midiInQueue_(other.midiInQueue_), midiOutQueue_(other.midiOutQueue_), midiRxCyclesAccum_(other.midiRxCyclesAccum_),
+      midiInRing_(other.midiInRing_), midiInHead_(other.midiInHead_), midiInTail_(other.midiInTail_),
+      midiOutRing_(other.midiOutRing_), midiOutHead_(other.midiOutHead_), midiOutTail_(other.midiOutTail_),
+      midiRxCyclesAccum_(other.midiRxCyclesAccum_), cpuTimingDirty_(other.cpuTimingDirty_),
       gptDdrGp_(other.gptDdrGp_), gptPortGp_(other.gptPortGp_), gptPwmb_(other.gptPwmb_),
       buttonMask_(other.buttonMask_), panelDataLatch_(other.panelDataLatch_),
       adcRaw_(other.adcRaw_), pitchStickNorm_(other.pitchStickNorm_), adcSelectedCh_(other.adcSelectedCh_), adcLatchedCh_(other.adcLatchedCh_),
-      keybedStrobe_(other.keybedStrobe_), keys_(other.keys_),
+      keybedStrobe_(other.keybedStrobe_), keys_(other.keys_), pendingKeyTravelCount_(other.pendingKeyTravelCount_),
       hostSampleRate_(other.hostSampleRate_), nativeDspRateHz_(other.nativeDspRateHz_),
       cpuCycleAccum_(other.cpuCycleAccum_), pitCycleAccum_(other.pitCycleAccum_),
       pitIrqCycleAccum_(other.pitIrqCycleAccum_), resamplePhase_(other.resamplePhase_),
@@ -60,13 +66,18 @@ NordLead1Board::NordLead1Board(const NordLead1Board& other)
     std::memcpy(displayDigits_, other.displayDigits_, sizeof(displayDigits_));
     std::memcpy(histL_, other.histL_, sizeof(histL_));
     std::memcpy(histR_, other.histR_, sizeof(histR_));
-    std::memcpy(reconL_, other.reconL_, sizeof(reconL_));
-    std::memcpy(reconR_, other.reconR_, sizeof(reconR_));
+    std::memcpy(recon_, other.recon_, sizeof(recon_));
     std::memcpy(dspRunBlock_, other.dspRunBlock_, sizeof(dspRunBlock_));
     std::memcpy(dspIdleL_, other.dspIdleL_, sizeof(dspIdleL_));
     std::memcpy(dspIdleR_, other.dspIdleR_, sizeof(dspIdleR_));
     reconActive_ = other.reconActive_;
     reconMonoSynced_ = other.reconMonoSynced_;
+    reconPrevL24_ = other.reconPrevL24_;
+    reconPrevR24_ = other.reconPrevR24_;
+    reconConstRun_ = other.reconConstRun_;
+    reconSettled_ = other.reconSettled_;
+    reconSettledL_ = other.reconSettledL_;
+    reconSettledR_ = other.reconSettledR_;
     Cpu68331::Bus bus{};
     bus.ctx = this;
     bus.fastRom = rom_.data();
@@ -131,9 +142,10 @@ void NordLead1Board::reset() {
     sciScsr_ = 0x0180;
     sciRxByte_ = 0;
     sciRxFull_ = false;
-    midiInQueue_.clear();
-    midiOutQueue_.clear();
+    midiInHead_ = midiInTail_ = 0;
+    midiOutHead_ = midiOutTail_ = 0;
     midiRxCyclesAccum_ = 0.0;
+    cpuTimingDirty_ = false;
 
     gptDdrGp_ = 0;
     gptPortGp_ = 0x08;
@@ -147,6 +159,7 @@ void NordLead1Board::reset() {
     adcLatchedCh_ = 0;
     keybedStrobe_ = 0xFFFF;
     for (auto& k : keys_) k = KeyState{};
+    pendingKeyTravelCount_ = 0;
 
     cpuCycleAccum_ = 0.0;
     pitCycleAccum_ = 0.0;
@@ -160,8 +173,13 @@ void NordLead1Board::reset() {
     }
     std::memset(histL_, 0, sizeof(histL_));
     std::memset(histR_, 0, sizeof(histR_));
-    for (int i = 0; i < kReconSections; ++i) { reconL_[i].reset(); reconR_[i].reset(); }
+    for (int i = 0; i < kReconSections; ++i) recon_[i].reset();
     reconMonoSynced_ = true;
+    reconPrevL24_ = 0x7FFFFFFF;
+    reconPrevR24_ = 0x7FFFFFFF;
+    reconConstRun_ = 0;
+    reconSettled_ = false;
+    reconSettledL_ = reconSettledR_ = 0.0f;
     dcX1L_ = dcY1L_ = 0.0f;
     dcX1R_ = dcY1R_ = 0.0f;
 
@@ -196,15 +214,19 @@ void NordLead1Board::updateReconFilter() {
             const double rawB0 = 1.0 + zMag2;
             const double rawB1 = 2.0 * zMag2 - 2.0;
             const double dc = (rawB0 + rawB1 + rawB0) / (1.0 + a1 + a2);
-            reconL_[i].b0 = reconR_[i].b0 = rawB0 / dc;
-            reconL_[i].b1 = reconR_[i].b1 = rawB1 / dc;
-            reconL_[i].b2 = reconR_[i].b2 = rawB0 / dc;
-            reconL_[i].a1 = reconR_[i].a1 = a1;
-            reconL_[i].a2 = reconR_[i].a2 = a2;
+            recon_[i].b0 = rawB0 / dc;
+            recon_[i].b1 = rawB1 / dc;
+            recon_[i].b2 = rawB0 / dc;
+            recon_[i].a1 = a1;
+            recon_[i].a2 = a2;
         }
     }
-    for (int i = 0; i < kReconSections; ++i) { reconL_[i].reset(); reconR_[i].reset(); }
+    for (int i = 0; i < kReconSections; ++i) recon_[i].reset();
     reconMonoSynced_ = true;
+    reconPrevL24_ = 0x7FFFFFFF;
+    reconPrevR24_ = 0x7FFFFFFF;
+    reconConstRun_ = 0;
+    reconSettled_ = false;
 }
 
 void NordLead1Board::setHostSampleRate(double hostRateHz) {
@@ -394,6 +416,7 @@ uint8_t NordLead1Board::memRead8(uint32_t addr) {
                 uint8_t v = sciRxByte_;
                 sciRxFull_ = false;
                 sciScsr_ &= uint16_t(~0x0040u); // Clear RDRF (bit 6)
+                cpuTimingDirty_ = true;
                 return v;
             }
             default: return 0;
@@ -527,11 +550,11 @@ void NordLead1Board::memWrite8(uint32_t addr, uint8_t val) {
         if (reg == 0x04) simSyncr_ = uint16_t((uint16_t(val) << 8) | (simSyncr_ & 0xFFu));
         else if (reg == 0x05) simSyncr_ = uint16_t((simSyncr_ & 0xFF00u) | val);
         else if (reg == 0x21) simSypcr_ = val;
-        else if (reg == 0x22) simPicr_ = uint16_t((uint16_t(val) << 8) | (simPicr_ & 0xFFu));
-        else if (reg == 0x23) simPicr_ = uint16_t((simPicr_ & 0xFF00u) | val);
-        else if (reg == 0x24) simPitr_ = uint16_t((uint16_t(val) << 8) | (simPitr_ & 0xFFu));
-        else if (reg == 0x25) simPitr_ = uint16_t((simPitr_ & 0xFF00u) | val);
-        else if (reg == 0x44) simCspar0_ = uint16_t((uint16_t(val) << 8) | (simCspar0_ & 0xFFu));
+        if (reg == 0x22) { simPicr_ = uint16_t((uint16_t(val) << 8) | (simPicr_ & 0xFFu)); cpuTimingDirty_ = true; return; }
+        if (reg == 0x23) { simPicr_ = uint16_t((simPicr_ & 0xFF00u) | val); cpuTimingDirty_ = true; return; }
+        if (reg == 0x24) { simPitr_ = uint16_t((uint16_t(val) << 8) | (simPitr_ & 0xFFu)); cpuTimingDirty_ = true; return; }
+        if (reg == 0x25) { simPitr_ = uint16_t((simPitr_ & 0xFF00u) | val); cpuTimingDirty_ = true; return; }
+        if (reg == 0x44) simCspar0_ = uint16_t((uint16_t(val) << 8) | (simCspar0_ & 0xFFu));
         else if (reg == 0x45) simCspar0_ = uint16_t((simCspar0_ & 0xFF00u) | val);
         else if (reg == 0x46) simCspar1_ = uint16_t((uint16_t(val) << 8) | (simCspar1_ & 0xFFu));
         else if (reg == 0x47) simCspar1_ = uint16_t((simCspar1_ & 0xFF00u) | val);
@@ -549,16 +572,21 @@ void NordLead1Board::memWrite8(uint32_t addr, uint8_t val) {
         switch (reg) {
             case 0x00: qsmQmcr_ = uint16_t((uint16_t(val) << 8) | (qsmQmcr_ & 0xFFu)); break;
             case 0x01: qsmQmcr_ = uint16_t((qsmQmcr_ & 0xFF00u) | val); break;
-            case 0x04: qsmQilrQivr_ = uint16_t((uint16_t(val) << 8) | (qsmQilrQivr_ & 0xFFu)); break;
-            case 0x05: qsmQilrQivr_ = uint16_t((qsmQilrQivr_ & 0xFF00u) | val); break;
-            case 0x08: sciSccr0_ = uint16_t((uint16_t(val) << 8) | (sciSccr0_ & 0xFFu)); break;
-            case 0x09: sciSccr0_ = uint16_t((sciSccr0_ & 0xFF00u) | val); break;
-            case 0x0A: sciSccr1_ = uint16_t((uint16_t(val) << 8) | (sciSccr1_ & 0xFFu)); break;
-            case 0x0B: sciSccr1_ = uint16_t((sciSccr1_ & 0xFF00u) | val); break;
-            case 0x0F: // SCDR TX byte -> MIDI Out!
-                if (midiOutQueue_.size() < 4096) midiOutQueue_.push_back(val);
+            case 0x04: qsmQilrQivr_ = uint16_t((uint16_t(val) << 8) | (qsmQilrQivr_ & 0xFFu)); cpuTimingDirty_ = true; break;
+            case 0x05: qsmQilrQivr_ = uint16_t((qsmQilrQivr_ & 0xFF00u) | val); cpuTimingDirty_ = true; break;
+            case 0x08: sciSccr0_ = uint16_t((uint16_t(val) << 8) | (sciSccr0_ & 0xFFu)); cpuTimingDirty_ = true; break;
+            case 0x09: sciSccr0_ = uint16_t((sciSccr0_ & 0xFF00u) | val); cpuTimingDirty_ = true; break;
+            case 0x0A: sciSccr1_ = uint16_t((uint16_t(val) << 8) | (sciSccr1_ & 0xFFu)); cpuTimingDirty_ = true; break;
+            case 0x0B: sciSccr1_ = uint16_t((sciSccr1_ & 0xFF00u) | val); cpuTimingDirty_ = true; break;
+            case 0x0F: { // SCDR TX byte -> MIDI Out!
+                const size_t next = (midiOutHead_ + 1u) & (kMidiOutRingCap - 1u);
+                if (next != midiOutTail_) {
+                    midiOutRing_[midiOutHead_] = val;
+                    midiOutHead_ = next;
+                }
                 sciScsr_ |= 0x0180u; // TDRE + TC remain ready
                 break;
+            }
             default: break;
         }
         return;
@@ -605,15 +633,17 @@ void     NordLead1Board::busWrite16(void* ctx, uint32_t addr, uint16_t val) { st
 void     NordLead1Board::busWrite32(void* ctx, uint32_t addr, uint32_t val) { static_cast<NordLead1Board*>(ctx)->memWrite32(addr, val); }
 
 void NordLead1Board::tickPit4096() {
-    // Advance dual-contact keybed travel timers at 4096 Hz
+    if (pendingKeyTravelCount_ <= 0)
+        return;
     for (auto& k : keys_) {
-        if (k.down && k.upperClosed && !k.lowerClosed) {
-            if (k.delayTicks > 0) {
-                k.delayTicks--;
-            } else {
-                k.lowerClosed = true;
-            }
+        if (!k.down || !k.upperClosed || k.lowerClosed)
+            continue;
+        if (k.delayTicks > 0) {
+            --k.delayTicks;
+            continue;
         }
+        k.lowerClosed = true;
+        --pendingKeyTravelCount_;
     }
 }
 
@@ -623,26 +653,23 @@ void NordLead1Board::tickMidiUart(int cpuCycles) {
     const uint32_t scbr = sciSccr0_ & 0x1FFFu;
     if (scbr == 0u) return;
 
-    midiRxCyclesAccum_ += double(cpuCycles);
-    // MC68331 QSM: baud = f_sys / (32 * SCBR), 10-bit UART frame = 320 * SCBR CPU cycles/byte
     const double cyclesPerMidiByte = 320.0 * double(scbr);
+    midiRxCyclesAccum_ = std::min(midiRxCyclesAccum_ + double(cpuCycles), cyclesPerMidiByte * 2.0);
 
-    if (!sciRxFull_ && !midiInQueue_.empty() && midiRxCyclesAccum_ >= cyclesPerMidiByte) {
+    if (!sciRxFull_ && midiInHead_ != midiInTail_ && midiRxCyclesAccum_ >= cyclesPerMidiByte) {
         midiRxCyclesAccum_ -= cyclesPerMidiByte;
         if (midiRxCyclesAccum_ > cyclesPerMidiByte) midiRxCyclesAccum_ = 0.0;
-        sciRxByte_ = midiInQueue_.front();
-        midiInQueue_.pop_front();
+        sciRxByte_ = midiInRing_[midiInTail_];
+        midiInTail_ = (midiInTail_ + 1u) & (kMidiInRingCap - 1u);
         sciRxFull_ = true;
         sciScsr_ |= 0x0040u; // RDRF (bit 6)
     }
 
-    // If RDRF is set and RIE (SCCR1 bit 5) is enabled, request SCI interrupt
     if (sciRxFull_ && (sciSccr1_ & 0x0020u)) {
         uint8_t sciLevel = uint8_t((qsmQilrQivr_ >> 8) & 7u);
         uint8_t sciVec = uint8_t(qsmQilrQivr_ & 0xFEu);
-        if (sciLevel > 0) {
+        if (sciLevel > 0)
             cpu_.requestInterrupt(sciLevel, sciVec);
-        }
     }
 }
 
@@ -651,10 +678,36 @@ void NordLead1Board::stepCpuCycles(double cyclesToRun) {
     constexpr double cyclesPerKeybed = kCpuClockHz / kPitRateHz; // 4096.0 cycles @ 16.777216 MHz
 
     while (cpuCycleAccum_ >= 1.0) {
-        int c = cpu_.step();
+        cpuTimingDirty_ = false;
+        int burst = int(cpuCycleAccum_);
+        if (burst > 1) {
+            if (pendingKeyTravelCount_ > 0) {
+                const int distKey = std::max(1, int(std::ceil(cyclesPerKeybed - pitCycleAccum_)));
+                burst = std::min(burst, distKey);
+            }
+            const uint32_t pitm0 = simPitr_ & 0xFFu;
+            if (pitm0 != 0u) {
+                const double cpp0 = double(pitm0) * ((simPitr_ & 0x0100u) ? 512.0 : 1.0) * 2048.0;
+                const int distPit = std::max(1, int(std::ceil(cpp0 - pitIrqCycleAccum_)));
+                burst = std::min(burst, distPit);
+            }
+            const bool sciRxOn = ((sciSccr1_ & 0x0004u) != 0u) && ((sciSccr0_ & 0x1FFFu) != 0u);
+            if (sciRxOn && sciRxFull_ && (sciSccr1_ & 0x0020u) != 0u)
+                burst = 1;
+            if (sciRxOn && !sciRxFull_ && midiInHead_ != midiInTail_) {
+                const double cpmb = 320.0 * double(sciSccr0_ & 0x1FFFu);
+                const int distMidi = (midiRxCyclesAccum_ >= cpmb)
+                    ? 1
+                    : std::max(1, int(std::ceil(cpmb - midiRxCyclesAccum_)));
+                burst = std::min(burst, distMidi);
+            }
+        }
+
+        const int c = (burst > 1) ? cpu_.stepBatch(burst, &cpuTimingDirty_) : cpu_.step();
         cpuCycleAccum_ -= double(c);
         pitCycleAccum_ += double(c);
-        tickMidiUart(c);
+        if ((sciSccr1_ & 0x0004u) != 0u)
+            tickMidiUart(c);
         while (pitCycleAccum_ >= cyclesPerKeybed) {
             pitCycleAccum_ -= cyclesPerKeybed;
             tickPit4096();
@@ -664,16 +717,14 @@ void NordLead1Board::stepCpuCycles(double cyclesToRun) {
             pitIrqCycleAccum_ = 0.0;
             continue;
         }
-        // MC68331 PIT: period = PITM * (PTP ? 512 : 1) * 2048 CPU cycles (EXTAL=32.768 kHz, /4 or /2048)
         const double cyclesPerPit = double(pitm) * ((simPitr_ & 0x0100u) ? 512.0 : 1.0) * 2048.0;
         pitIrqCycleAccum_ += double(c);
         while (pitIrqCycleAccum_ >= cyclesPerPit) {
             pitIrqCycleAccum_ -= cyclesPerPit;
             const uint8_t pitLevel = uint8_t((simPicr_ >> 8) & 7u);
             const uint8_t pitVec = uint8_t(simPicr_ & 0xFFu);
-            if (pitLevel > 0) {
+            if (pitLevel > 0)
                 cpu_.requestInterrupt(pitLevel, pitVec);
-            }
         }
     }
 }
@@ -872,26 +923,83 @@ void NordLead1Board::renderAudio(float* outLeft, float* outRight, int numFrames)
             float nl = float(l24) * kInv24;
             float nr = float(r24) * kInv24;
             if (useRecon) {
-                if (l24 == r24 && reconMonoSynced_) {
-                    double dm = double(nl);
-                    for (int s = 0; s < kReconSections; ++s)
-                        dm = reconL_[s].process(dm);
-                    nl = nr = float(dm);
-                } else {
-                    if (reconMonoSynced_) {
-                        for (int s = 0; s < kReconSections; ++s) {
-                            reconR_[s].z1 = reconL_[s].z1;
-                            reconR_[s].z2 = reconL_[s].z2;
+                const bool sameConst = (l24 == reconPrevL24_ && r24 == reconPrevR24_);
+                if (!sameConst) {
+                    reconPrevL24_ = l24;
+                    reconPrevR24_ = r24;
+                    reconConstRun_ = 0;
+                    reconSettled_ = false;
+                }
+                if (sameConst && reconSettled_) {
+                    nl = reconSettledL_;
+                    nr = reconSettledR_;
+                }
+                if (!sameConst || !reconSettled_) {
+                    if (l24 == r24 && reconMonoSynced_) {
+                        double dm = double(nl);
+                        for (int s = 0; s < kReconSections; ++s)
+                            dm = recon_[s].processMono(dm);
+                        nl = nr = float(dm);
+                    }
+                    if (!(l24 == r24 && reconMonoSynced_)) {
+                        if (reconMonoSynced_) {
+                            for (int s = 0; s < kReconSections; ++s) {
+                                recon_[s].z1[1] = recon_[s].z1[0];
+                                recon_[s].z2[1] = recon_[s].z2[0];
+                            }
+                            reconMonoSynced_ = false;
                         }
-                        reconMonoSynced_ = false;
+#if defined(NL1_HAS_SSE2)
+                        __m128d xy = _mm_set_pd(double(nr), double(nl));
+                        for (int s = 0; s < kReconSections; ++s) {
+                            auto& sec = recon_[s];
+                            const __m128d b0 = _mm_set1_pd(sec.b0);
+                            const __m128d b1 = _mm_set1_pd(sec.b1);
+                            const __m128d b2 = _mm_set1_pd(sec.b2);
+                            const __m128d a1 = _mm_set1_pd(sec.a1);
+                            const __m128d a2 = _mm_set1_pd(sec.a2);
+                            const __m128d z1 = _mm_loadu_pd(sec.z1);
+                            const __m128d z2 = _mm_loadu_pd(sec.z2);
+                            const __m128d y = _mm_add_pd(_mm_mul_pd(b0, xy), z1);
+                            const __m128d nz1 = _mm_add_pd(_mm_sub_pd(_mm_mul_pd(b1, xy), _mm_mul_pd(a1, y)), z2);
+                            const __m128d nz2 = _mm_sub_pd(_mm_mul_pd(b2, xy), _mm_mul_pd(a2, y));
+                            _mm_storeu_pd(sec.z1, nz1);
+                            _mm_storeu_pd(sec.z2, nz2);
+                            xy = y;
+                        }
+                        alignas(16) double outPair[2];
+                        _mm_store_pd(outPair, xy);
+                        nl = float(outPair[0]);
+                        nr = float(outPair[1]);
+#else
+                        double dl = double(nl), dr = double(nr);
+                        for (int s = 0; s < kReconSections; ++s) {
+                            auto& sec = recon_[s];
+                            const double yl = sec.b0 * dl + sec.z1[0];
+                            sec.z1[0] = sec.b1 * dl - sec.a1 * yl + sec.z2[0];
+                            sec.z2[0] = sec.b2 * dl - sec.a2 * yl;
+                            dl = yl;
+                            const double yr = sec.b0 * dr + sec.z1[1];
+                            sec.z1[1] = sec.b1 * dr - sec.a1 * yr + sec.z2[1];
+                            sec.z2[1] = sec.b2 * dr - sec.a2 * yr;
+                            dr = yr;
+                        }
+                        nl = float(dl);
+                        nr = float(dr);
+#endif
                     }
-                    double dl = double(nl), dr = double(nr);
-                    for (int s = 0; s < kReconSections; ++s) {
-                        dl = reconL_[s].process(dl);
-                        dr = reconR_[s].process(dr);
+                    if (sameConst) {
+                        ++reconConstRun_;
+                        if (reconConstRun_ >= 256u
+                            && std::fabs(nl - reconSettledL_) <= 1e-12f
+                            && std::fabs(nr - reconSettledR_) <= 1e-12f) {
+                            reconSettled_ = true;
+                            if (l24 == r24)
+                                reconMonoSynced_ = true;
+                        }
                     }
-                    nl = float(dl);
-                    nr = float(dr);
+                    reconSettledL_ = nl;
+                    reconSettledR_ = nr;
                 }
             }
             histL_[0] = histL_[1]; histL_[1] = histL_[2]; histL_[2] = histL_[3];
@@ -925,17 +1033,17 @@ void NordLead1Board::renderAudio(float* outLeft, float* outRight, int numFrames)
         if (outRight) outRight[i] = yr;
     }
 
-    if (useRecon) {
-        for (int s = 0; s < kReconSections; ++s) {
-            reconL_[s].flushDenormals();
-            if (!reconMonoSynced_) reconR_[s].flushDenormals();
-        }
+    if (useRecon && !reconSettled_) {
+        for (int s = 0; s < kReconSections; ++s)
+            recon_[s].flushDenormals(!reconMonoSynced_);
     }
 }
 
 void NordLead1Board::sendMidiByte(uint8_t byte) {
-    if (midiInQueue_.size() < 16384) {
-        midiInQueue_.push_back(byte);
+    const size_t next = (midiInHead_ + 1u) & (kMidiInRingCap - 1u);
+    if (next != midiInTail_) {
+        midiInRing_[midiInHead_] = byte;
+        midiInHead_ = next;
     }
 }
 
@@ -971,9 +1079,9 @@ void NordLead1Board::sendMidiPitchBend(uint8_t channel, int16_t bend14) {
 }
 
 bool NordLead1Board::popMidiOutByte(uint8_t& outByte) {
-    if (midiOutQueue_.empty()) return false;
-    outByte = midiOutQueue_.front();
-    midiOutQueue_.pop_front();
+    if (midiOutHead_ == midiOutTail_) return false;
+    outByte = midiOutRing_[midiOutTail_];
+    midiOutTail_ = (midiOutTail_ + 1u) & (kMidiOutRingCap - 1u);
     return true;
 }
 
@@ -1021,7 +1129,12 @@ void NordLead1Board::setKeybedKey(int keyIndex, bool down, uint8_t velocity) {
         // Convert MIDI velocity (1..127) to hardware dual-contact travel ticks @ 4096 Hz
         int vel = std::clamp(int(velocity), 1, 127);
         k.delayTicks = std::max(2, int(std::lround((127 - vel) * 0.9)));
-    } else if (!down) {
+        ++pendingKeyTravelCount_;
+        return;
+    }
+    if (!down) {
+        if (k.down && k.upperClosed && !k.lowerClosed && pendingKeyTravelCount_ > 0)
+            --pendingKeyTravelCount_;
         k.down = false;
         k.upperClosed = false;
         k.lowerClosed = false;
@@ -1029,13 +1142,11 @@ void NordLead1Board::setKeybedKey(int keyIndex, bool down, uint8_t velocity) {
     }
 }
 
-std::string NordLead1Board::getDisplayText() const {
-    // Decode active-high 7-segment bitmask (bit7=A, 6=B, 5=C, 4=D, 3=E, 2=F, 1=G, 0=DP)
-    auto decodeDigit = [](uint8_t raw) -> std::string {
-        bool dp = (raw & 0x01u) != 0;
-        uint8_t seg = raw & 0xFEu;
+void NordLead1Board::formatDisplayText(char out[8]) const noexcept {
+    auto emitDigit = [](uint8_t raw, char* dst) noexcept -> size_t {
+        const bool dp = (raw & 0x01u) != 0;
         char c = '?';
-        switch (seg) {
+        switch (raw & 0xFEu) {
             case 0x00: c = ' '; break;
             case 0xFC: c = '0'; break;
             case 0x60: c = '1'; break;
@@ -1068,11 +1179,21 @@ std::string NordLead1Board::getDisplayText() const {
             case 0xBC: c = 'G'; break;
             default:   c = '?'; break;
         }
-        std::string s(1, c);
-        if (dp) s.push_back('.');
-        return s;
+        dst[0] = c;
+        if (!dp)
+            return 1;
+        dst[1] = '.';
+        return 2;
     };
-    return decodeDigit(displayDigits_[0]) + decodeDigit(displayDigits_[1]);
+    size_t len = emitDigit(displayDigits_[0], out);
+    len += emitDigit(displayDigits_[1], out + len);
+    out[len] = '\0';
+}
+
+std::string NordLead1Board::getDisplayText() const {
+    char buf[8]{};
+    formatDisplayText(buf);
+    return std::string(buf);
 }
 
 bool NordLead1Board::getLogicalLed(int logicalIdx) const {

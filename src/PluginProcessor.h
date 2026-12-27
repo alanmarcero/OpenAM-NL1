@@ -323,7 +323,14 @@ private:
     // Live audio metering & oscilloscope
     std::array<float, kScopeSize> scopeRingL_{};
     std::array<float, kScopeSize> scopeRingR_{};
+    std::array<float, kScopeSize> cachedScopeL_{};
+    std::array<float, kScopeSize> cachedScopeR_{};
     int scopeWritePos_ = 0;
+    int scopePublishAccum_ = 512;
+    uint64_t cachedRawLedCols_ = ~0ULL;
+    uint64_t cachedLedMask_ = 0;
+    uint8_t cachedDisplayRaw_[2]{ 0xFFu, 0xFFu };
+    char cachedDisplayText_[8]{ ' ', ' ', '\0' };
     float peakHoldL_ = 0.0f;
     float peakHoldR_ = 0.0f;
     std::atomic<float> outputGainLinear_{ 1.85f };

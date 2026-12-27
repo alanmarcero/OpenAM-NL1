@@ -135,6 +135,9 @@ if(NL1_BUILD_PLUGIN)
         src/ui/NordLead1Panel.cpp)
 
     target_sources(OpenAMNL1 PRIVATE ${NL1_PLUGIN_SOURCES})
+    if(MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(OpenAMNL1 PRIVATE $<$<NOT:$<CONFIG:Debug>>:/clang:-O3>)
+    endif()
     target_include_directories(OpenAMNL1 PRIVATE src)
     target_compile_definitions(OpenAMNL1 PUBLIC
         JUCE_WEB_BROWSER=0

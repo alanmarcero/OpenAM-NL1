@@ -108,12 +108,16 @@ public:
     // Public registers for unit testing & inspection
     int64_t a_ = 0; // 56-bit signed accumulator A
     int64_t b_ = 0; // 56-bit signed accumulator B
-    uint32_t x0_ = 0, x1_ = 0, y0_ = 0, y1_ = 0;
+    union {
+        struct { uint32_t x0_, x1_, y0_, y1_; };
+        uint32_t xy_[4]{};
+    };
     uint16_t r_[8]{};
     uint16_t n_[8]{};
     uint16_t m_[8]{};
     uint16_t mMask_[8]{};
     int32_t  mSize_[8]{};
+    uint8_t  linearMask_ = 0xFFu;
     uint16_t pc_ = 0;
     uint16_t sr_ = 0x0300;
     uint8_t  omr_ = 0x02;

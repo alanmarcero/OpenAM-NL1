@@ -2,10 +2,180 @@
 #include "PluginEditor.h"
 #include "NL1Presets.h"
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
+#include <mutex>
+#include <thread>
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#endif
 
 namespace {
+
+inline void rtSpinPause() noexcept {
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+    _mm_pause();
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    __asm__ volatile("yield" ::: "memory");
+#else
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+#endif
+}
+
+// Refcounted work-stealing helper pool so dual-board renders run concurrently without
+// blocking DLL unload or stalling the host audio thread if the OS delays waking a worker.
+class DualBoardPool {
+public:
+    static DualBoardPool& instance() {
+        static DualBoardPool pool;
+        return pool;
+    }
+
+    void acquire() {
+        std::lock_guard<std::mutex> lk(lifecycleMutex_);
+        if (refCount_++ > 0)
+            return;
+        stop_.store(false, std::memory_order_release);
+        const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+        numWorkers_ = (hw >= 4u) ? 2 : ((hw >= 2u) ? 1 : 0);
+        for (int i = 0; i < numWorkers_; ++i) {
+            slots_[i].state.store(Slot::kIdle, std::memory_order_relaxed);
+            slots_[i].awake.store(true, std::memory_order_relaxed);
+            workers_[i] = std::make_unique<Worker>(*this, i);
+            if (!workers_[i]->startRealtimeThread(juce::Thread::RealtimeOptions{}.withPriority(10)))
+                workers_[i]->startThread(juce::Thread::Priority::highest);
+        }
+    }
+
+    void release() {
+        std::unique_ptr<Worker> toStop[kMaxWorkers];
+        int count = 0;
+        {
+            std::lock_guard<std::mutex> lk(lifecycleMutex_);
+            if (refCount_ <= 0 || --refCount_ > 0)
+                return;
+            stop_.store(true, std::memory_order_release);
+            count = numWorkers_;
+            numWorkers_ = 0;
+            for (int i = 0; i < count; ++i) {
+                if (workers_[i])
+                    workers_[i]->signalThreadShouldExit();
+                slots_[i].wake.signal();
+                toStop[i] = std::move(workers_[i]);
+            }
+        }
+        for (int i = 0; i < count; ++i) {
+            if (toStop[i])
+                toStop[i]->stopThread(-1);
+        }
+    }
+
+    int tryDispatch(void (*fn)(void*), void* ctx) noexcept {
+        for (int i = 0; i < numWorkers_; ++i) {
+            auto& slot = slots_[i];
+            int expected = Slot::kIdle;
+            if (!slot.state.compare_exchange_strong(expected, Slot::kPreparing,
+                                                    std::memory_order_acquire,
+                                                    std::memory_order_relaxed))
+                continue;
+            slot.fn = fn;
+            slot.ctx = ctx;
+            slot.state.store(Slot::kQueued, std::memory_order_release);
+            if (!slot.awake.load(std::memory_order_acquire))
+                slot.wake.signal();
+            return i;
+        }
+        return -1;
+    }
+
+    void completeOrSteal(int slotIdx, void (*fn)(void*), void* ctx) noexcept {
+        if (slotIdx < 0) {
+            fn(ctx);
+            return;
+        }
+        auto& slot = slots_[slotIdx];
+        int expected = Slot::kQueued;
+        if (slot.state.compare_exchange_strong(expected, Slot::kPreparing,
+                                               std::memory_order_acq_rel,
+                                               std::memory_order_acquire)) {
+            slot.state.store(Slot::kIdle, std::memory_order_release);
+            fn(ctx);
+            return;
+        }
+        while (slot.state.load(std::memory_order_acquire) != Slot::kDone)
+            rtSpinPause();
+        slot.state.store(Slot::kIdle, std::memory_order_release);
+    }
+
+private:
+    static constexpr int kMaxWorkers = 2;
+    struct alignas(64) Slot {
+        enum State : int { kIdle = 0, kPreparing = 1, kQueued = 2, kRunning = 3, kDone = 4 };
+        std::atomic<int> state{ kIdle };
+        std::atomic<bool> awake{ false };
+        void (*fn)(void*) = nullptr;
+        void* ctx = nullptr;
+        juce::WaitableEvent wake{ false };
+    };
+
+    class Worker final : public juce::Thread {
+    public:
+        Worker(DualBoardPool& owner, int idx)
+            : juce::Thread("OpenAM-NL1-DSP"), owner_(owner), idx_(idx) {}
+        void run() override { owner_.workerLoop(idx_, *this); }
+
+    private:
+        DualBoardPool& owner_;
+        int idx_ = 0;
+    };
+
+    void workerLoop(int idx, juce::Thread& self) {
+        auto& slot = slots_[idx];
+        auto hotUntil = std::chrono::steady_clock::now();
+        while (!stop_.load(std::memory_order_acquire) && !self.threadShouldExit()) {
+            if (slot.state.load(std::memory_order_acquire) == Slot::kQueued) {
+                int expected = Slot::kQueued;
+                if (slot.state.compare_exchange_strong(expected, Slot::kRunning,
+                                                       std::memory_order_acq_rel,
+                                                       std::memory_order_relaxed)) {
+                    slot.fn(slot.ctx);
+                    slot.state.store(Slot::kDone, std::memory_order_release);
+                    hotUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(4);
+                    continue;
+                }
+            }
+            for (int spin = 0; spin < 128; ++spin) {
+                if (slot.state.load(std::memory_order_relaxed) == Slot::kQueued
+                    || stop_.load(std::memory_order_relaxed))
+                    break;
+                rtSpinPause();
+            }
+            if (slot.state.load(std::memory_order_acquire) == Slot::kQueued
+                || stop_.load(std::memory_order_acquire)
+                || self.threadShouldExit())
+                continue;
+            if (std::chrono::steady_clock::now() < hotUntil)
+                continue;
+            slot.awake.store(false, std::memory_order_seq_cst);
+            if (slot.state.load(std::memory_order_acquire) != Slot::kQueued
+                && !stop_.load(std::memory_order_acquire)
+                && !self.threadShouldExit()) {
+                slot.wake.wait(-1);
+            }
+            slot.awake.store(true, std::memory_order_release);
+            hotUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(4);
+        }
+    }
+
+    std::mutex lifecycleMutex_;
+    int refCount_ = 0;
+    int numWorkers_ = 0;
+    std::atomic<bool> stop_{ false };
+    Slot slots_[kMaxWorkers];
+    std::unique_ptr<Worker> workers_[kMaxWorkers];
+};
 
 constexpr const char* kBundledBankAId = "nl1_alan_m_bank_a";
 constexpr const char* kBundledBankAName = "Alan M Bank A";
@@ -305,6 +475,7 @@ OpenAmNl1Processor::OpenAmNl1Processor()
       secondaryBoard_(std::make_unique<nl1::NordLead1Board>()),
       apvts_(*this, nullptr, "PARAMS", createParameterLayout()),
       midiCc_(apvts_) {
+    DualBoardPool::instance().acquire();
     for (size_t i = 0; i < kNumKnobParams; ++i) {
         const auto& spec = kKnobParams[i];
         apvts_.addParameterListener(spec.id, this);
@@ -383,6 +554,7 @@ OpenAmNl1Processor::~OpenAmNl1Processor() {
     }
     apvts_.removeParameterListener("output_trim", this);
     apvts_.removeParameterListener("expansion_12v", this);
+    DualBoardPool::instance().release();
 }
 
 void OpenAmNl1Processor::timerCallback() {
@@ -1047,16 +1219,30 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
             const int step = std::min(kMixChunk, nextTapExpirySampleLocked(remaining));
             float* segL = outL + cursor;
             float* segR = (outR != outL) ? (outR + cursor) : nullptr;
-            board_->renderAudio(segL, segR, step);
-
             const bool panelHeld = activeTapCount_ > 0 || board_->getButtonMask() != 0;
             const bool stepBoard1 = noteRouter_.shouldStepBoard1(
                 dualEnabled,
                 dualEnabled && secondaryBoard_->hasActiveVoices(),
                 dualEnabled && secondaryBoard_->hasPendingMidiIn(),
                 panelHeld);
+            if (!stepBoard1) {
+                board_->renderAudio(segL, segR, step);
+            }
             if (stepBoard1) {
-                secondaryBoard_->renderAudio(board1L, (segR != nullptr) ? board1R : nullptr, step);
+                struct Board1Job {
+                    nl1::NordLead1Board* board;
+                    float* dstL;
+                    float* dstR;
+                    int frames;
+                } job{ secondaryBoard_.get(), board1L, (segR != nullptr) ? board1R : nullptr, step };
+                const auto runB1 = [](void* p) noexcept {
+                    auto* j = static_cast<Board1Job*>(p);
+                    j->board->renderAudio(j->dstL, j->dstR, j->frames);
+                };
+                const int workerSlot = (step >= 16) ? DualBoardPool::instance().tryDispatch(runB1, &job) : -1;
+                board_->renderAudio(segL, segR, step);
+                DualBoardPool::instance().completeOrSteal(workerSlot, runB1, &job);
+
                 float b1Peak = 0.0f;
                 for (int i = 0; i < step; ++i) {
                     segL[i] += board1L[i];
@@ -1237,6 +1423,7 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
     const double budgetMs = (double(numSamples) * 1000.0) / std::max(8000.0, currentSampleRate_);
     const float cpuNow = float(std::clamp((elapsedMs / std::max(0.05, budgetMs)) * 100.0, 0.0, 100.0));
     cpuLoadPct_.store(cpuLoadPct_.load(std::memory_order_relaxed) * 0.85f + cpuNow * 0.15f, std::memory_order_relaxed);
+    scopePublishAccum_ += numSamples;
 
     publishUiSnapshot();
 }
@@ -1267,14 +1454,25 @@ void OpenAmNl1Processor::publishUiSnapshot() noexcept {
     if (s.romLoaded) {
         s.displayRaw[0] = board_->getDisplayDigitRaw(0);
         s.displayRaw[1] = board_->getDisplayDigitRaw(1);
-        const auto dtxt = board_->getDisplayText();
-        std::memset(s.displayText, 0, sizeof(s.displayText));
-        std::memcpy(s.displayText, dtxt.data(), std::min(dtxt.size(), sizeof(s.displayText) - 1));
-        uint64_t lm = 0;
-        for (int i = 0; i < 49; ++i) {
-            if (board_->getLogicalLed(i)) lm |= (1ULL << i);
+        if (s.displayRaw[0] != cachedDisplayRaw_[0] || s.displayRaw[1] != cachedDisplayRaw_[1]) {
+            cachedDisplayRaw_[0] = s.displayRaw[0];
+            cachedDisplayRaw_[1] = s.displayRaw[1];
+            std::memset(cachedDisplayText_, 0, sizeof(cachedDisplayText_));
+            board_->formatDisplayText(cachedDisplayText_);
         }
-        s.ledMask = lm;
+        std::memcpy(s.displayText, cachedDisplayText_, sizeof(s.displayText));
+        uint64_t rawCols = 0;
+        for (int col = 0; col < 6; ++col)
+            rawCols |= (uint64_t(board_->getLedColumn(col)) << (col * 8));
+        if (rawCols != cachedRawLedCols_) {
+            cachedRawLedCols_ = rawCols;
+            uint64_t lm = 0;
+            for (int i = 0; i < 49; ++i) {
+                if (board_->getLogicalLed(i)) lm |= (1ULL << i);
+            }
+            cachedLedMask_ = lm;
+        }
+        s.ledMask = cachedLedMask_;
         s.boardDspInstructions[0] = board_->dsp(0).getTotalInstructions()
                                   + board_->dsp(1).getTotalInstructions()
                                   + board_->dsp(2).getTotalInstructions();
@@ -1304,20 +1502,25 @@ void OpenAmNl1Processor::publishUiSnapshot() noexcept {
     s.clipped = safetyLimiter_.clipped();
     s.cpuLoadPct = cpuLoadPct_.load(std::memory_order_relaxed);
 
-    int trig = scopeWritePos_;
-    for (int k = 1; k < kScopeSize / 2; ++k) {
-        const int i0 = (scopeWritePos_ + k - 1) & (kScopeSize - 1);
-        const int i1 = (scopeWritePos_ + k) & (kScopeSize - 1);
-        if (scopeRingL_[size_t(i0)] <= 0.0f && scopeRingL_[size_t(i1)] > 0.0f) {
-            trig = i1;
-            break;
+    if (scopePublishAccum_ >= 512) {
+        scopePublishAccum_ = 0;
+        int trig = scopeWritePos_;
+        for (int k = 1; k < kScopeSize / 2; ++k) {
+            const int i0 = (scopeWritePos_ + k - 1) & (kScopeSize - 1);
+            const int i1 = (scopeWritePos_ + k) & (kScopeSize - 1);
+            if (scopeRingL_[size_t(i0)] <= 0.0f && scopeRingL_[size_t(i1)] > 0.0f) {
+                trig = i1;
+                break;
+            }
+        }
+        for (int k = 0; k < kScopeSize; ++k) {
+            const int pos = (trig + k) & (kScopeSize - 1);
+            cachedScopeL_[size_t(k)] = scopeRingL_[size_t(pos)];
+            cachedScopeR_[size_t(k)] = scopeRingR_[size_t(pos)];
         }
     }
-    for (int k = 0; k < kScopeSize; ++k) {
-        const int pos = (trig + k) & (kScopeSize - 1);
-        s.scopeL[size_t(k)] = scopeRingL_[size_t(pos)];
-        s.scopeR[size_t(k)] = scopeRingR_[size_t(pos)];
-    }
+    s.scopeL = cachedScopeL_;
+    s.scopeR = cachedScopeR_;
 
     snapTripleBuf_.publish();
 }

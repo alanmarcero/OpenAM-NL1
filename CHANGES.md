@@ -1,5 +1,8 @@
 # OpenAM-NL1 changes
 
+## 1.4.11
+- Switched Windows builds to `ClangCL` (`/O2 /clang:-O3`), added direct ROM/RAM fast-memory paths and `DSP56002` instruction decode caching (`preserve_most` cold helpers, fast `DO` loop checks, bit-reversed AGU lookup), parallelized active dual-board blocks via `DualBoardPool`, and eliminated per-block audio-thread allocations and UI lock contention.
+
 ## 1.4.10
 - Displayed the plugin version in the bottom-right corner of the hover info bar, clear of hover text and the corner resize grip.
 

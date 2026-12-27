@@ -814,10 +814,21 @@ void NordLead1Panel::refreshSnapshotIfDirty() {
     if (hasUiHash_ && h == lastUiHash_ && !latchChanged)
         return;
 
+    const auto readUnisonPlateState = [&]() -> uint32_t {
+        uint32_t st = uint32_t(proc_.midiCc().revision() & 0xFFFFu) << 8;
+        if (const auto* p = proc_.apvts().getRawParameterValue("openam_unison_on"))
+            st |= uint32_t(p->load() >= 0.5f ? 1u : 0u);
+        if (const auto* p = proc_.apvts().getRawParameterValue("openam_unison_model"))
+            st |= uint32_t(std::clamp(int(std::lround(p->load())), 0, 7)) << 1;
+        return st;
+    };
+    const uint32_t nextUnisonPlate = readUnisonPlateState();
+
     if (!hasUiHash_ || snap_.romLoaded != next.romLoaded
         || snap_.expansion12Voice != next.expansion12Voice) {
         snap_ = next;
         lastUiHash_ = h;
+        lastUnisonPlateState_ = nextUnisonPlate;
         hasUiHash_ = true;
         for (size_t i = 0; i < knobs_.size(); ++i)
             lastKnobVals_[i] = knobNormValue(knobs_[i]);
@@ -827,7 +838,10 @@ void NordLead1Panel::refreshSnapshotIfDirty() {
 
     const auto prev = snap_;
     juce::RectangleList<int> dirty;
-    dirty.add(juce::Rectangle<int>(706, 14, 254, 108));
+    if (nextUnisonPlate != lastUnisonPlateState_) {
+        lastUnisonPlateState_ = nextUnisonPlate;
+        dirty.add(juce::Rectangle<int>(706, 14, 254, 108));
+    }
 
     const uint64_t ledDiff = prev.ledMask ^ next.ledMask;
     if (ledDiff != 0) {
