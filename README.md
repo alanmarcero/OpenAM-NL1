@@ -6,7 +6,7 @@ Independent hardware preservation project: unaffiliated with or endorsed by any 
 
 ![OpenAM-NL1 keyboard with the Program 41 demo in 12-Voice Expansion mode](docs/screenshots/preview.png)
 
-[Install plugins with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest) | [All plugins at alanmarcero.com/plugins](https://alanmarcero.com/plugins)
+[Install plugins with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager/releases/latest) | [All plugins at alanmarcero.com/plugins](https://alanmarcero.com/plugins)
 
 ## Bring your own ROM
 
