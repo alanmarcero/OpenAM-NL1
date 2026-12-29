@@ -913,6 +913,8 @@ void NordLead1Board::renderAudio(float* outLeft, float* outRight, int numFrames)
 
     const double stepRatio = nativeDspRateHz_ / hostSampleRate_;
     const bool useRecon = reconActive_;
+    ReconSection localRecon[kReconSections];
+    if (useRecon) std::memcpy(localRecon, recon_, sizeof(localRecon));
 
     for (int i = 0; i < numFrames; ++i) {
         resamplePhase_ += stepRatio;
@@ -937,22 +939,28 @@ void NordLead1Board::renderAudio(float* outLeft, float* outRight, int numFrames)
                 if (!sameConst || !reconSettled_) {
                     if (l24 == r24 && reconMonoSynced_) {
                         double dm = double(nl);
-                        for (int s = 0; s < kReconSections; ++s)
-                            dm = recon_[s].processMono(dm);
+                        int s = 0;
+                        while (s < kReconSections) {
+                            dm = localRecon[s].processMono(dm);
+                            ++s;
+                        }
                         nl = nr = float(dm);
                     }
                     if (!(l24 == r24 && reconMonoSynced_)) {
                         if (reconMonoSynced_) {
-                            for (int s = 0; s < kReconSections; ++s) {
-                                recon_[s].z1[1] = recon_[s].z1[0];
-                                recon_[s].z2[1] = recon_[s].z2[0];
+                            int s = 0;
+                            while (s < kReconSections) {
+                                localRecon[s].z1[1] = localRecon[s].z1[0];
+                                localRecon[s].z2[1] = localRecon[s].z2[0];
+                                ++s;
                             }
                             reconMonoSynced_ = false;
                         }
 #if defined(NL1_HAS_SSE2)
                         __m128d xy = _mm_set_pd(double(nr), double(nl));
-                        for (int s = 0; s < kReconSections; ++s) {
-                            auto& sec = recon_[s];
+                        int s = 0;
+                        while (s < kReconSections) {
+                            auto& sec = localRecon[s];
                             const __m128d b0 = _mm_set1_pd(sec.b0);
                             const __m128d b1 = _mm_set1_pd(sec.b1);
                             const __m128d b2 = _mm_set1_pd(sec.b2);
@@ -966,6 +974,7 @@ void NordLead1Board::renderAudio(float* outLeft, float* outRight, int numFrames)
                             _mm_storeu_pd(sec.z1, nz1);
                             _mm_storeu_pd(sec.z2, nz2);
                             xy = y;
+                            ++s;
                         }
                         alignas(16) double outPair[2];
                         _mm_store_pd(outPair, xy);
@@ -973,8 +982,9 @@ void NordLead1Board::renderAudio(float* outLeft, float* outRight, int numFrames)
                         nr = float(outPair[1]);
 #else
                         double dl = double(nl), dr = double(nr);
-                        for (int s = 0; s < kReconSections; ++s) {
-                            auto& sec = recon_[s];
+                        int s = 0;
+                        while (s < kReconSections) {
+                            auto& sec = localRecon[s];
                             const double yl = sec.b0 * dl + sec.z1[0];
                             sec.z1[0] = sec.b1 * dl - sec.a1 * yl + sec.z2[0];
                             sec.z2[0] = sec.b2 * dl - sec.a2 * yl;
@@ -983,6 +993,7 @@ void NordLead1Board::renderAudio(float* outLeft, float* outRight, int numFrames)
                             sec.z1[1] = sec.b1 * dr - sec.a1 * yr + sec.z2[1];
                             sec.z2[1] = sec.b2 * dr - sec.a2 * yr;
                             dr = yr;
+                            ++s;
                         }
                         nl = float(dl);
                         nr = float(dr);
@@ -1033,9 +1044,15 @@ void NordLead1Board::renderAudio(float* outLeft, float* outRight, int numFrames)
         if (outRight) outRight[i] = yr;
     }
 
-    if (useRecon && !reconSettled_) {
-        for (int s = 0; s < kReconSections; ++s)
-            recon_[s].flushDenormals(!reconMonoSynced_);
+    if (useRecon) {
+        if (!reconSettled_) {
+            int s = 0;
+            while (s < kReconSections) {
+                localRecon[s].flushDenormals(!reconMonoSynced_);
+                ++s;
+            }
+        }
+        std::memcpy(recon_, localRecon, sizeof(localRecon));
     }
 }
 

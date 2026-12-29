@@ -1,5 +1,8 @@
 # OpenAM-NL1 changes
 
+## 1.4.12
+- Added a clean-room x86_64 native basic-block JIT compiler for the 512-word internal `DSP56002` P-RAM (with POSIX W^X / macOS `MAP_JIT` executable page support and computed-goto fallback), branchless modulo AGU updates (`(Rn)+`, `(Rn)-`, `(Rn)+-Nn`), backward `Tcc` and `U`/`E` CCR liveness analysis, unaliased reconstruction filter state in `renderAudio()`, and event-driven `DualBoardPool` inter-block worker parking without 4 ms busy-spinning, cutting 24-voice real-time CPU demand by over 3x with bit-exact audio output and zero added plugin latency.
+
 ## 1.4.11
 - Switched Windows builds to `ClangCL` (`/O2 /clang:-O3`), added direct ROM/RAM fast-memory paths and `DSP56002` instruction decode caching (`preserve_most` cold helpers, fast `DO` loop checks, bit-reversed AGU lookup), parallelized active dual-board blocks via `DualBoardPool`, and eliminated per-block audio-thread allocations and UI lock contention.
 

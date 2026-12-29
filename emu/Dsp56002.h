@@ -44,6 +44,7 @@ public:
     static constexpr uint16_t SR_LF = 0x8000; // Loop flag
 
     Dsp56002();
+    ~Dsp56002();
     Dsp56002(const Dsp56002& other);
     Dsp56002& operator=(const Dsp56002& other);
 
@@ -176,6 +177,7 @@ private:
         OP_DO_IMM,
         OP_REP_IMM,
         OP_MOVEC_IMM,
+        OP_MOVEC_AA_M,
         OP_ANDI_ORI,
         OP_BTST_AA,
         OP_JBIT_REG,
@@ -195,7 +197,20 @@ private:
     static_assert(sizeof(DecodedOp) == 16, "DecodedOp must be 16 bytes");
     DecodedOp dec_[512]{};
     bool handlersBound_ = false;
+    static constexpr size_t kJitCap = 262144;
+    void* jitBuf_ = nullptr;
+    int (*jitFn_)(Dsp56002*, int, int32_t*) = nullptr;
+    void* jitSlots_[512]{};
+    bool jitLa_[512]{};
+    bool jitIsMapJit_ = false;
     void decodeSlot(uint16_t addr, uint32_t op);
+    void compileJit(const bool canBeLa[512]);
+    void freeJit() noexcept;
+    void advanceDoEnd() noexcept;
+    static uint32_t jitReadPeriphX(Dsp56002* self, uint32_t addr);
+    static void jitWritePeriphX(Dsp56002* self, uint32_t addr, uint32_t val);
+    static void jitSetM(Dsp56002* self, uint32_t r, uint32_t val);
+    static int jitExecCold(Dsp56002* self, uint32_t pc);
     inline void execAluFast(uint8_t aluByte, int64_t& outVal, bool& hasDst, bool& dstIsB);
     NL1_COLD_ABI void execAluSlow(uint8_t aluByte, int64_t& outVal, bool& hasDst, bool& dstIsB);
     NL1_COLD_ABI void execInstructionSlow(uint32_t op);

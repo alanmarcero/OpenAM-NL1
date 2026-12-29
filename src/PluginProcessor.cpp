@@ -133,7 +133,6 @@ private:
 
     void workerLoop(int idx, juce::Thread& self) {
         auto& slot = slots_[idx];
-        auto hotUntil = std::chrono::steady_clock::now();
         while (!stop_.load(std::memory_order_acquire) && !self.threadShouldExit()) {
             if (slot.state.load(std::memory_order_acquire) == Slot::kQueued) {
                 int expected = Slot::kQueued;
@@ -142,21 +141,20 @@ private:
                                                        std::memory_order_relaxed)) {
                     slot.fn(slot.ctx);
                     slot.state.store(Slot::kDone, std::memory_order_release);
-                    hotUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(4);
                     continue;
                 }
             }
-            for (int spin = 0; spin < 128; ++spin) {
+            int spin = 0;
+            while (spin < 64) {
                 if (slot.state.load(std::memory_order_relaxed) == Slot::kQueued
                     || stop_.load(std::memory_order_relaxed))
                     break;
                 rtSpinPause();
+                ++spin;
             }
             if (slot.state.load(std::memory_order_acquire) == Slot::kQueued
                 || stop_.load(std::memory_order_acquire)
                 || self.threadShouldExit())
-                continue;
-            if (std::chrono::steady_clock::now() < hotUntil)
                 continue;
             slot.awake.store(false, std::memory_order_seq_cst);
             if (slot.state.load(std::memory_order_acquire) != Slot::kQueued
@@ -165,7 +163,6 @@ private:
                 slot.wake.wait(-1);
             }
             slot.awake.store(true, std::memory_order_release);
-            hotUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(4);
         }
     }
 

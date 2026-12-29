@@ -486,6 +486,64 @@ int main() {
         const uint64_t beforeRep = dsp.getTotalInstructions();
         CHECK(!dsp.runUntilSsiTx(10, repOut) && repOut == 0 && (dsp.getTotalInstructions() - beforeRep) == 25u,
               "runUntilSsiTx(10) stops after REP #24; NOP and counts 25 steps");
+
+        // JIT (maxSteps >= 32) lockstep parity with step() across L: read, MOVEC aa<->Mn, BCHG/BSET/BCLR aa,
+        // REP #24 + DIV, modulo AGU (Rn)+/(Rn)-/(Rn)+Nn wrap, DO #4 + CMP + TGT + MACR + SSI TX
+        auto initJitParity = [&](nl1::Dsp56002& d) {
+            d.reset();
+            d.writeP(0x0000u, 0x0503A2u); // MOVEC #$03, M2 (mod 4)
+            d.writeP(0x0001u, 0x053822u); // MOVEC M2, X:$38
+            d.writeP(0x0002u, 0x05B823u); // MOVEC X:$38, M3 (mod 4 via memory)
+            d.writeP(0x0003u, 0x0B2200u); // BCHG #0, X:$22
+            d.writeP(0x0004u, 0x0A2221u); // BSET #1, X:$22
+            d.writeP(0x0005u, 0x0A2202u); // BCLR #2, X:$22
+            d.writeP(0x0006u, 0x060480u); // DO #4, $000C
+            d.writeP(0x0007u, 0x00000Cu);
+            d.writeP(0x0008u, 0x42E200u); // MOVE L:(R2)+, X
+            d.writeP(0x0009u, 0xD0CB55u); // CMP Y0, A  X:(R3)+N3, X0  Y:(R4)+N4, Y0
+            d.writeP(0x000Au, 0x03734Au); // TGT Y0, A  R3, R1
+            d.writeP(0x000Bu, 0xE4D3DAu); // MAC -Y0, X0, B  X:(R3)-, Y0  Y:(R4)-, X0
+            d.writeP(0x000Cu, 0x2000EAu); // MAC +X1, Y0, A
+            d.writeP(0x000Du, 0x00FEB9u); // ANDI #$FE, CCR
+            d.writeP(0x000Eu, 0x0618A0u); // REP #24
+            d.writeP(0x000Fu, 0x018040u); // DIV X0, A
+            d.writeP(0x0010u, 0x08CE2Fu); // MOVEP A, X:$FFEF
+            d.hostWrite(0, 0x08u);
+            d.r_[2] = 0x0012u;
+            d.r_[3] = 0x0011u;
+            d.n_[3] = 0x0003u;
+            d.r_[4] = 0x0020u;
+            d.n_[4] = 0xFFFEu;
+            d.writeX(0x0022u, 0x000005u);
+            d.writeX(0x0010u, 0x120000u); d.writeY(0x0010u, 0x080000u);
+            d.writeX(0x0011u, 0x240000u); d.writeY(0x0011u, 0x100000u);
+            d.writeX(0x0012u, 0x360000u); d.writeY(0x0012u, 0x180000u);
+            d.writeX(0x0013u, 0x480000u); d.writeY(0x0013u, 0x200000u);
+            d.writeY(0x001Eu, 0x150000u); d.writeY(0x001Fu, 0x250000u);
+            d.writeY(0x0020u, 0x350000u); d.writeY(0x0021u, 0x450000u);
+            d.a_ = int64_t(0x110000) << 24;
+            d.b_ = int64_t(0x050000) << 24;
+            d.y0_ = 0x090000u;
+            d.setSsiTxReady(true);
+        };
+        nl1::Dsp56002 dStep;
+        nl1::Dsp56002 dJit;
+        initJitParity(dStep);
+        initJitParity(dJit);
+        int32_t jitTx = 0;
+        int32_t stepTx = 0;
+        const bool jitDone = dJit.runUntilSsiTx(128, jitTx);
+        (void)dStep.runUntilSsiTx(20, stepTx);
+        (void)dStep.runUntilSsiTx(20, stepTx);
+        const bool stepDone = dStep.runUntilSsiTx(20, stepTx);
+        CHECK(jitDone && stepDone && jitTx == stepTx, "JIT SSI TX matches interpreter bit-exactly");
+        CHECK(dJit.a_ == dStep.a_ && dJit.b_ == dStep.b_ && dJit.sr_ == dStep.sr_,
+              "JIT accumulators A/B and SR match step() bit-exactly");
+        CHECK(dJit.r_[1] == dStep.r_[1] && dJit.r_[2] == dStep.r_[2]
+              && dJit.r_[3] == dStep.r_[3] && dJit.r_[4] == dStep.r_[4]
+              && dJit.m_[2] == 3u && dJit.m_[3] == 3u
+              && dJit.readX(0x0022u) == 0x000002u && dJit.readX(0x0038u) == 0x000003u,
+              "JIT modulo AGU, MOVEC aa<->Mn, and BCHG/BSET/BCLR match step()");
     }
 
     std::printf("test_dsp56002: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);

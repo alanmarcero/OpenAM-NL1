@@ -1,7 +1,29 @@
 #include "Dsp56002.h"
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
+#if defined(__x86_64__) || defined(_M_X64)
+#define NL1_DSP_JIT_X64 1
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#ifndef MAP_ANONYMOUS
+#define MAP_ANONYMOUS MAP_ANON
+#endif
+#if defined(__APPLE__)
+#include <libkern/OSCacheControl.h>
+#include <pthread.h>
+#endif
+#endif
+#endif
 
 #if defined(_MSC_VER)
 #define NL1_FORCEINLINE __forceinline
@@ -29,6 +51,10 @@ Dsp56002::Dsp56002()
     reset();
 }
 
+Dsp56002::~Dsp56002() {
+    freeJit();
+}
+
 Dsp56002::Dsp56002(const Dsp56002& other)
     : a_(other.a_), b_(other.b_), linearMask_(other.linearMask_),
       pc_(other.pc_), sr_(other.sr_), omr_(other.omr_), la_(other.la_), lc_(other.lc_), sp_(other.sp_),
@@ -54,6 +80,10 @@ Dsp56002::Dsp56002(const Dsp56002& other)
     std::memcpy(ssl_, other.ssl_, sizeof(ssl_));
     std::memcpy(dec_, other.dec_, sizeof(dec_));
     handlersBound_ = false;
+    jitBuf_ = nullptr;
+    jitFn_ = nullptr;
+    jitIsMapJit_ = false;
+    std::memset(jitSlots_, 0, sizeof(jitSlots_));
     pPtr_ = pMem_.data();
     xPtr_ = xMem_.data();
     yPtr_ = yMem_.data();
@@ -62,10 +92,9 @@ Dsp56002::Dsp56002(const Dsp56002& other)
 Dsp56002& Dsp56002::operator=(const Dsp56002& other) {
     if (this != &other) {
         a_ = other.a_; b_ = other.b_; linearMask_ = other.linearMask_;
-        std::memcpy(xy_, other.xy_, sizeof(xy_));
         pc_ = other.pc_; sr_ = other.sr_; omr_ = other.omr_; la_ = other.la_; lc_ = other.lc_; sp_ = other.sp_;
         std::memcpy(xy_, other.xy_, sizeof(xy_));
-    std::memcpy(r_, other.r_, sizeof(r_));
+        std::memcpy(r_, other.r_, sizeof(r_));
         std::memcpy(n_, other.n_, sizeof(n_));
         std::memcpy(m_, other.m_, sizeof(m_));
         std::memcpy(mMask_, other.mMask_, sizeof(mMask_));
@@ -74,6 +103,8 @@ Dsp56002& Dsp56002::operator=(const Dsp56002& other) {
         std::memcpy(ssl_, other.ssl_, sizeof(ssl_));
         std::memcpy(dec_, other.dec_, sizeof(dec_));
         handlersBound_ = false;
+        freeJit();
+        std::memset(jitSlots_, 0, sizeof(jitSlots_));
         pMem_ = other.pMem_; xMem_ = other.xMem_; yMem_ = other.yMem_;
         pPtr_ = pMem_.data(); xPtr_ = xMem_.data(); yPtr_ = yMem_.data();
         icr_ = other.icr_; cvr_ = other.cvr_; ivr_ = other.ivr_;
@@ -101,6 +132,7 @@ void Dsp56002::reset() {
     std::fill(yMem_.begin(), yMem_.end(), 0u);
     for (int i = 0; i < 512; ++i) dec_[i] = DecodedOp{};
     handlersBound_ = false;
+    jitFn_ = nullptr;
 
     // Populate Motorola DSP56002 internal 256-word Sine ROM table at Y:$0100..Y:$01FF
     constexpr double kTwoPi = 6.283185307179586476925286766559;
@@ -269,6 +301,25 @@ void Dsp56002::decodeSlot(uint16_t addr, uint32_t op) {
     DecodedOp d{};
     if (op == 0u) {
         d.kind = OP_NOP;
+        dec_[addr] = d;
+        return;
+    }
+    if ((op & 0xFE40A0u) == 0x040020u && (op & 0x1Fu) <= 7u) {
+        d.kind = OP_MOVEC_AA_M;
+        d.alu = 0;
+        d.f0 = uint8_t(op & 7u);
+        d.f1 = uint8_t((op >> 8) & 0x3Fu);
+        d.f2 = uint8_t(((op & 0x008000u) ? 1u : 0u) | ((op & 0x000040u) ? 2u : 0u));
+        dec_[addr] = d;
+        return;
+    }
+    if ((op & 0xFEC080u) == 0x0A0000u) {
+        d.kind = OP_BTST_AA;
+        d.alu = 0;
+        d.f0 = uint8_t((op >> 8) & 0x3Fu);
+        d.f1 = uint8_t(op & 0x1Fu);
+        d.f2 = (op & 0x40u) ? 1u : 0u;
+        d.f3 = uint8_t((((op >> 16) & 1u) << 1) | ((op >> 5) & 1u));
         dec_[addr] = d;
         return;
     }
@@ -450,12 +501,6 @@ void Dsp56002::decodeSlot(uint16_t addr, uint32_t op) {
         d.f0 = uint8_t(op & 3u);
         d.f1 = uint8_t((op >> 8) & 0xFFu);
         d.f2 = (op & 0x40u) ? 1u : 0u;
-    } else if ((op & 0xFFC0A0u) == 0x0B0020u) {
-        d.kind = OP_BTST_AA;
-        d.alu = 0;
-        d.f0 = uint8_t((op >> 8) & 0x3Fu);
-        d.f1 = uint8_t(op & 0x1Fu);
-        d.f2 = (op & 0x40u) ? 1u : 0u;
     } else if ((op & 0xFFC0C0u) == 0x0AC000u && (((op >> 8) & 0x3Fu) <= 0x1Fu)) {
         d.kind = OP_JBIT_REG;
         d.alu = 0;
@@ -554,18 +599,17 @@ void Dsp56002::setM(uint8_t r, uint16_t val) {
         mMask_[r] = uint16_t(~(p2 - 1u));
         mSize_[r] = modSize;
         linearMask_ &= uint8_t(~(1u << r));
-    } else {
-        mMask_[r] = 0;
-        mSize_[r] = 0;
-        linearMask_ |= uint8_t(1u << r);
+        return;
     }
+    mMask_[r] = 0;
+    mSize_[r] = 65536;
+    linearMask_ |= uint8_t(1u << r);
 }
 
-inline void Dsp56002::updateR(uint8_t r, int32_t delta) {
+NL1_FORCEINLINE void Dsp56002::updateR(uint8_t r, int32_t delta) {
     r &= 7u;
     const int32_t modSize = mSize_[r];
-    if (modSize == 0) {
-        // Linear addressing (M == 0xFFFF or 0x0000)
+    if (modSize == 65536) {
         r_[r] = uint16_t((int32_t(r_[r]) + delta) & 0xFFFF);
         return;
     }
@@ -573,10 +617,10 @@ inline void Dsp56002::updateR(uint8_t r, int32_t delta) {
     int32_t offset = int32_t(r_[r] - base) + delta;
     if (offset >= modSize) {
         offset -= modSize;
-        if (offset >= modSize) offset %= modSize;
+        if (NL1_UNLIKELY(offset >= modSize)) offset %= modSize;
     } else if (offset < 0) {
         offset += modSize;
-        if (offset < 0) offset = ((offset % modSize) + modSize) % modSize;
+        if (NL1_UNLIKELY(offset < 0)) offset = ((offset % modSize) + modSize) % modSize;
     }
     r_[r] = uint16_t((base + offset) & 0xFFFF);
 }
@@ -621,22 +665,25 @@ inline uint16_t Dsp56002::evalEA(uint8_t mmrrr, bool& usedExt, uint32_t& immVal)
 }
 
 NL1_FORCEINLINE uint16_t Dsp56002::evalDualEA(uint8_t mm, uint8_t r) {
-    uint16_t addr = r_[r];
-    if (mm == 3u) { // (Rn)+ (most frequent!)
-        const int32_t modSize = mSize_[r];
-        if (modSize == 0) {
-            r_[r] = uint16_t(addr + 1u);
-        } else {
-            const uint16_t base = uint16_t(addr & mMask_[r]);
-            int32_t off = int32_t(addr - base) + 1;
-            if (off >= modSize) off = 0;
-            r_[r] = uint16_t(base + off);
-        }
+    const uint16_t addr = r_[r];
+    if (mm == 0u) return addr;
+    const uint16_t base = uint16_t(addr & mMask_[r]);
+    const int32_t modSize = mSize_[r];
+    int32_t off = int32_t(addr - base);
+    if (mm == 3u) {
+        off += 1;
+        if (off >= modSize) off -= modSize;
+        r_[r] = uint16_t(base + off);
         return addr;
     }
-    if (mm == 0u) return addr;
-    if (mm == 1u) updateR(r, sext16(n_[r]));
-    else updateR(r, -1);
+    if (mm == 2u) {
+        off -= 1;
+        if (off < 0) off += modSize;
+        if (NL1_UNLIKELY(off >= modSize)) off -= modSize;
+        r_[r] = uint16_t(base + off);
+        return addr;
+    }
+    updateR(r, sext16(n_[r]));
     return addr;
 }
 
@@ -2043,6 +2090,1708 @@ NL1_COLD_ABI void Dsp56002::execInstructionSlow(uint32_t op) {
     execInstruction(op, false);
 }
 
+void Dsp56002::advanceDoEnd() noexcept {
+    if (lc_ != 1u) {
+        lc_--;
+        pc_ = ssh_[sp_];
+        return;
+    }
+    uint16_t d1 = 0;
+    uint16_t d2 = 0;
+    stackPop(d1, d2);
+    sr_ = uint16_t((sr_ & ~SR_LF) | (d2 & SR_LF));
+    stackPop(la_, lc_);
+}
+
+uint32_t Dsp56002::jitReadPeriphX(Dsp56002* self, uint32_t addr) {
+    return self->readPeriphX(uint16_t(addr));
+}
+
+void Dsp56002::jitWritePeriphX(Dsp56002* self, uint32_t addr, uint32_t val) {
+    self->writePeriphX(uint16_t(addr), val);
+}
+
+void Dsp56002::jitSetM(Dsp56002* self, uint32_t r, uint32_t val) {
+    self->setM(uint8_t(r), uint16_t(val));
+}
+
+int Dsp56002::jitExecCold(Dsp56002* self, uint32_t cur) {
+    self->pc_ = uint16_t(cur + 1u);
+    const uint32_t op = self->pPtr_[cur] & 0xFFFFFFu;
+    if (self->repActive_) {
+        const uint32_t iters = (self->repCount_ == 0u) ? 65536u : uint32_t(self->repCount_);
+        self->repActive_ = false;
+        uint32_t k = 0;
+        while (k < iters) {
+            self->execInstructionSlow(op);
+            ++k;
+        }
+        if (NL1_UNLIKELY(!self->repActive_ && (self->cvr_ & 0x80u) && (self->hcr_ & 0x04u)))
+            self->serviceHostCommand();
+        if (NL1_UNLIKELY((self->sr_ & SR_LF) != 0u && cur == self->la_))
+            self->advanceDoEnd();
+        return int(iters - 1u);
+    }
+    if ((op & 0xFF00F0u) == 0x0600A0u) {
+        const uint16_t cnt = uint16_t(((op >> 8) & 0xFFu) | ((op & 0x0Fu) << 8));
+        const uint32_t nextOp = self->pPtr_[self->pc_] & 0xFFFFFFu;
+        if ((nextOp & 0xFFFFC0u) == 0x018040u) {
+            const uint32_t divPc = self->pc_++;
+            const uint32_t iters = (cnt == 0u) ? 65536u : uint32_t(cnt);
+            const uint8_t dj = uint8_t((nextOp >> 4) & 3u);
+            const int64_t s56 = int64_t(sext24(self->xy_[((dj & 1u) << 1) | (dj >> 1)])) << 24;
+            const bool sNeg = (s56 < 0);
+            const bool dstIsB = (nextOp & 0x08u) != 0;
+            int64_t acc = dstIsB ? self->b_ : self->a_;
+            uint64_t cBit = (self->sr_ & SR_C) ? 1ULL : 0ULL;
+            uint32_t k = 0;
+            while (k < iters) {
+                const bool diffSign = ((acc < 0) != sNeg);
+                const int64_t shifted = sext56(int64_t((uint64_t(acc) << 1) | cBit));
+                acc = diffSign ? sext56(shifted + s56) : sext56(shifted - s56);
+                cBit = (acc >= 0) ? 1ULL : 0ULL;
+                ++k;
+            }
+            if (dstIsB) self->b_ = acc;
+            if (!dstIsB) self->a_ = acc;
+            self->sr_ = cBit ? uint16_t(self->sr_ | SR_C) : uint16_t(self->sr_ & ~SR_C);
+            if (NL1_UNLIKELY((self->cvr_ & 0x80u) && (self->hcr_ & 0x04u)))
+                self->serviceHostCommand();
+            if (NL1_UNLIKELY((self->sr_ & SR_LF) != 0u && divPc == self->la_))
+                self->advanceDoEnd();
+            return int(iters);
+        }
+    }
+    self->execInstructionSlow(op);
+    if (NL1_UNLIKELY(!self->repActive_ && (self->cvr_ & 0x80u) && (self->hcr_ & 0x04u)))
+        self->serviceHostCommand();
+    if (NL1_UNLIKELY((self->sr_ & SR_LF) != 0u && cur == self->la_))
+        self->advanceDoEnd();
+    return 0;
+}
+
+void Dsp56002::freeJit() noexcept {
+#if defined(NL1_DSP_JIT_X64)
+    if (jitBuf_ != nullptr) {
+#if defined(_WIN32)
+        VirtualFree(jitBuf_, 0, MEM_RELEASE);
+#else
+        munmap(jitBuf_, kJitCap);
+#endif
+        jitBuf_ = nullptr;
+    }
+#endif
+    jitFn_ = nullptr;
+    jitIsMapJit_ = false;
+}
+
+void Dsp56002::compileJit(const bool canBeLa[512]) {
+#if !defined(NL1_DSP_JIT_X64)
+    (void)canBeLa;
+    jitFn_ = nullptr;
+#else
+    if (jitBuf_ == nullptr) {
+#if defined(_WIN32)
+        jitBuf_ = VirtualAlloc(nullptr, kJitCap, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+#else
+        void* m = mmap(nullptr, kJitCap, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (m != MAP_FAILED) {
+            if (mprotect(m, kJitCap, PROT_READ | PROT_EXEC) == 0) {
+                jitBuf_ = m;
+                jitIsMapJit_ = false;
+            }
+            if (jitBuf_ == nullptr) munmap(m, kJitCap);
+        }
+#if defined(__APPLE__) && defined(MAP_JIT)
+        if (jitBuf_ == nullptr) {
+            void* mj = mmap(nullptr, kJitCap, PROT_READ | PROT_WRITE | PROT_EXEC,
+                            MAP_PRIVATE | MAP_ANONYMOUS | MAP_JIT, -1, 0);
+            if (mj != MAP_FAILED) {
+                jitBuf_ = mj;
+                jitIsMapJit_ = true;
+            }
+        }
+#endif
+#endif
+    }
+    if (jitBuf_ == nullptr) {
+        jitFn_ = nullptr;
+        return;
+    }
+#if !defined(_WIN32)
+#if defined(__APPLE__)
+    if (jitIsMapJit_) pthread_jit_write_protect_np(0);
+#endif
+    if (!jitIsMapJit_ && mprotect(jitBuf_, kJitCap, PROT_READ | PROT_WRITE) != 0) {
+        jitFn_ = nullptr;
+        return;
+    }
+#endif
+    std::memcpy(jitLa_, canBeLa, sizeof(jitLa_));
+
+    enum Reg : uint8_t {
+        RAX = 0, RCX = 1, RDX = 2, RBX = 3, RSP = 4, RBP = 5, RSI = 6, RDI = 7,
+        R8 = 8, R9 = 9, R10 = 10, R11 = 11, R12 = 12, R13 = 13, R14 = 14, R15 = 15
+    };
+    enum Cc : uint8_t {
+        CC_O = 0x0, CC_B = 0x2, CC_AE = 0x3, CC_E = 0x4, CC_NE = 0x5,
+        CC_BE = 0x6, CC_A = 0x7, CC_S = 0x8, CC_NS = 0x9, CC_L = 0xC,
+        CC_GE = 0xD, CC_LE = 0xE, CC_G = 0xF
+    };
+
+    struct X64 {
+        uint8_t* buf;
+        size_t pos = 0;
+        size_t cap;
+        bool overflow = false;
+
+        void u8(uint8_t v) {
+            if (pos >= cap) { overflow = true; return; }
+            buf[pos++] = v;
+        }
+        void u16(uint16_t v) { u8(uint8_t(v)); u8(uint8_t(v >> 8)); }
+        void u32(uint32_t v) { u16(uint16_t(v)); u16(uint16_t(v >> 16)); }
+        void i32(int32_t v) { u32(uint32_t(v)); }
+        void u64(uint64_t v) { u32(uint32_t(v)); u32(uint32_t(v >> 32)); }
+
+        void patchRel32(size_t patchPos, size_t targetPos) {
+            const int32_t rel = int32_t(int64_t(targetPos) - int64_t(patchPos + 4));
+            std::memcpy(buf + patchPos, &rel, 4);
+        }
+        void patchRel8(size_t patchPos, size_t targetPos) {
+            buf[patchPos] = uint8_t(int8_t(int64_t(targetPos) - int64_t(patchPos + 1)));
+        }
+
+        static uint8_t rex(bool w, uint8_t r, uint8_t rm, uint8_t x = 0) {
+            return uint8_t(0x40u | (w ? 8u : 0u) | (((r >> 3) & 1u) << 2)
+                           | (((x >> 3) & 1u) << 1) | ((rm >> 3) & 1u));
+        }
+        static uint8_t modrm(uint8_t mod, uint8_t r, uint8_t rm) {
+            return uint8_t(((mod & 3u) << 6) | ((r & 7u) << 3) | (rm & 7u));
+        }
+
+        void emitMem(uint8_t rField, Reg base, int32_t disp) {
+            const uint8_t b = uint8_t(base & 7u);
+            if (disp == 0 && b != 5u) {
+                u8(modrm(0, rField, b));
+                if (b == 4u) u8(0x24u);
+                return;
+            }
+            if (disp >= -128 && disp <= 127) {
+                u8(modrm(1, rField, b));
+                if (b == 4u) u8(0x24u);
+                u8(uint8_t(int8_t(disp)));
+                return;
+            }
+            u8(modrm(2, rField, b));
+            if (b == 4u) u8(0x24u);
+            i32(disp);
+        }
+        void emitMemIdx(uint8_t rField, Reg base, Reg idx, uint8_t scaleShift, int32_t disp) {
+            const uint8_t b = uint8_t(base & 7u);
+            const uint8_t sib = uint8_t(((scaleShift & 3u) << 6) | ((idx & 7u) << 3) | b);
+            if (disp == 0 && b != 5u) {
+                u8(modrm(0, rField, 4u));
+                u8(sib);
+                return;
+            }
+            if (disp >= -128 && disp <= 127) {
+                u8(modrm(1, rField, 4u));
+                u8(sib);
+                u8(uint8_t(int8_t(disp)));
+                return;
+            }
+            u8(modrm(2, rField, 4u));
+            u8(sib);
+            i32(disp);
+        }
+
+        void push(Reg r) { if (r >= 8) u8(0x41u); u8(uint8_t(0x50u + (r & 7u))); }
+        void pop(Reg r)  { if (r >= 8) u8(0x41u); u8(uint8_t(0x58u + (r & 7u))); }
+        void ret()       { u8(0xC3u); }
+
+        void mov64(Reg dst, Reg src) { u8(rex(true, src, dst)); u8(0x89u); u8(modrm(3, src, dst)); }
+        void mov32(Reg dst, Reg src) {
+            if (dst >= 8 || src >= 8) u8(rex(false, src, dst));
+            u8(0x89u); u8(modrm(3, src, dst));
+        }
+        void movImm32(Reg dst, uint32_t imm) {
+            if (dst >= 8) u8(0x41u);
+            u8(uint8_t(0xB8u + (dst & 7u)));
+            u32(imm);
+        }
+        void movImm64(Reg dst, uint64_t imm) {
+            u8(rex(true, 0, dst));
+            u8(uint8_t(0xB8u + (dst & 7u)));
+            u64(imm);
+        }
+        void movsxd(Reg dst, Reg src) { u8(rex(true, dst, src)); u8(0x63u); u8(modrm(3, dst, src)); }
+        void movzx8(Reg dst, Reg src) {
+            if (dst >= 8 || src >= 4) u8(rex(false, dst, src));
+            u8(0x0Fu); u8(0xB6u); u8(modrm(3, dst, src));
+        }
+
+        void load64(Reg dst, Reg base, int32_t disp) { u8(rex(true, dst, base)); u8(0x8Bu); emitMem(dst, base, disp); }
+        void load32(Reg dst, Reg base, int32_t disp) {
+            if (dst >= 8 || base >= 8) u8(rex(false, dst, base));
+            u8(0x8Bu); emitMem(dst, base, disp);
+        }
+        void load16z(Reg dst, Reg base, int32_t disp) {
+            if (dst >= 8 || base >= 8) u8(rex(false, dst, base));
+            u8(0x0Fu); u8(0xB7u); emitMem(dst, base, disp);
+        }
+        void load16s(Reg dst, Reg base, int32_t disp) {
+            if (dst >= 8 || base >= 8) u8(rex(false, dst, base));
+            u8(0x0Fu); u8(0xBFu); emitMem(dst, base, disp);
+        }
+        void load8z(Reg dst, Reg base, int32_t disp) {
+            if (dst >= 8 || base >= 8) u8(rex(false, dst, base));
+            u8(0x0Fu); u8(0xB6u); emitMem(dst, base, disp);
+        }
+
+        void store64(Reg base, int32_t disp, Reg src) { u8(rex(true, src, base)); u8(0x89u); emitMem(src, base, disp); }
+        void store32(Reg base, int32_t disp, Reg src) {
+            if (src >= 8 || base >= 8) u8(rex(false, src, base));
+            u8(0x89u); emitMem(src, base, disp);
+        }
+        void store16(Reg base, int32_t disp, Reg src) {
+            u8(0x66u);
+            if (src >= 8 || base >= 8) u8(rex(false, src, base));
+            u8(0x89u); emitMem(src, base, disp);
+        }
+        void store8(Reg base, int32_t disp, Reg src) {
+            if (src >= 4 || base >= 8) u8(rex(false, src, base));
+            u8(0x88u); emitMem(src, base, disp);
+        }
+        void storeImm8(Reg base, int32_t disp, uint8_t imm) {
+            if (base >= 8) u8(rex(false, 0, base));
+            u8(0xC6u); emitMem(0, base, disp); u8(imm);
+        }
+        void storeImm16(Reg base, int32_t disp, uint16_t imm) {
+            u8(0x66u);
+            if (base >= 8) u8(rex(false, 0, base));
+            u8(0xC7u); emitMem(0, base, disp); u16(imm);
+        }
+        void storeImm32(Reg base, int32_t disp, uint32_t imm) {
+            if (base >= 8) u8(rex(false, 0, base));
+            u8(0xC7u); emitMem(0, base, disp); u32(imm);
+        }
+
+        void loadIdx32(Reg dst, Reg base, Reg idx, uint8_t sc, int32_t disp = 0) {
+            if (dst >= 8 || base >= 8 || idx >= 8) u8(rex(false, dst, base, idx));
+            u8(0x8Bu); emitMemIdx(dst, base, idx, sc, disp);
+        }
+        void storeIdx32(Reg base, Reg idx, uint8_t sc, Reg src, int32_t disp = 0) {
+            if (src >= 8 || base >= 8 || idx >= 8) u8(rex(false, src, base, idx));
+            u8(0x89u); emitMemIdx(src, base, idx, sc, disp);
+        }
+        void loadIdx16z(Reg dst, Reg base, Reg idx, uint8_t sc, int32_t disp) {
+            if (dst >= 8 || base >= 8 || idx >= 8) u8(rex(false, dst, base, idx));
+            u8(0x0Fu); u8(0xB7u); emitMemIdx(dst, base, idx, sc, disp);
+        }
+        void storeIdx16(Reg base, Reg idx, uint8_t sc, Reg src, int32_t disp) {
+            u8(0x66u);
+            if (src >= 8 || base >= 8 || idx >= 8) u8(rex(false, src, base, idx));
+            u8(0x89u); emitMemIdx(src, base, idx, sc, disp);
+        }
+
+        void add64(Reg d, Reg s)  { u8(rex(true, s, d)); u8(0x01u); u8(modrm(3, s, d)); }
+        void sub64(Reg d, Reg s)  { u8(rex(true, s, d)); u8(0x29u); u8(modrm(3, s, d)); }
+        void or64(Reg d, Reg s)   { u8(rex(true, s, d)); u8(0x09u); u8(modrm(3, s, d)); }
+        void xor64(Reg d, Reg s)  { u8(rex(true, s, d)); u8(0x31u); u8(modrm(3, s, d)); }
+        void imul64(Reg d, Reg s) { u8(rex(true, d, s)); u8(0x0Fu); u8(0xAFu); u8(modrm(3, d, s)); }
+        void neg64(Reg d)         { u8(rex(true, 0, d)); u8(0xF7u); u8(modrm(3, 3, d)); }
+        void cmp64(Reg a, Reg b)  { u8(rex(true, b, a)); u8(0x39u); u8(modrm(3, b, a)); }
+        void test64(Reg a, Reg b) { u8(rex(true, b, a)); u8(0x85u); u8(modrm(3, b, a)); }
+        void shl64(Reg d, uint8_t n) { u8(rex(true, 0, d)); u8(0xC1u); u8(modrm(3, 4, d)); u8(n); }
+        void shr64(Reg d, uint8_t n) { u8(rex(true, 0, d)); u8(0xC1u); u8(modrm(3, 5, d)); u8(n); }
+        void sar64(Reg d, uint8_t n) { u8(rex(true, 0, d)); u8(0xC1u); u8(modrm(3, 7, d)); u8(n); }
+        void add64Imm32(Reg d, int32_t imm) { u8(rex(true, 0, d)); u8(0x81u); u8(modrm(3, 0, d)); i32(imm); }
+        void sub64Imm8(Reg d, int8_t imm)   { u8(rex(true, 0, d)); u8(0x83u); u8(modrm(3, 5, d)); u8(uint8_t(imm)); }
+        void add64Imm8(Reg d, int8_t imm)   { u8(rex(true, 0, d)); u8(0x83u); u8(modrm(3, 0, d)); u8(uint8_t(imm)); }
+        void and64Imm32(Reg d, int32_t imm) { u8(rex(true, 0, d)); u8(0x81u); u8(modrm(3, 4, d)); i32(imm); }
+        void btr64Imm8(Reg d, uint8_t bit)  { u8(rex(true, 0, d)); u8(0x0Fu); u8(0xBAu); u8(modrm(3, 6, d)); u8(bit); }
+
+        void add32(Reg d, Reg s)  { if (d >= 8 || s >= 8) u8(rex(false, s, d)); u8(0x01u); u8(modrm(3, s, d)); }
+        void sub32(Reg d, Reg s)  { if (d >= 8 || s >= 8) u8(rex(false, s, d)); u8(0x29u); u8(modrm(3, s, d)); }
+        void and32(Reg d, Reg s)  { if (d >= 8 || s >= 8) u8(rex(false, s, d)); u8(0x21u); u8(modrm(3, s, d)); }
+        void or32(Reg d, Reg s)   { if (d >= 8 || s >= 8) u8(rex(false, s, d)); u8(0x09u); u8(modrm(3, s, d)); }
+        void xor32(Reg d, Reg s)  { if (d >= 8 || s >= 8) u8(rex(false, s, d)); u8(0x31u); u8(modrm(3, s, d)); }
+        void cmp32(Reg a, Reg b)  { if (a >= 8 || b >= 8) u8(rex(false, b, a)); u8(0x39u); u8(modrm(3, b, a)); }
+        void test32(Reg a, Reg b) { if (a >= 8 || b >= 8) u8(rex(false, b, a)); u8(0x85u); u8(modrm(3, b, a)); }
+        void inc32(Reg d)         { if (d >= 8) u8(rex(false, 0, d)); u8(0xFFu); u8(modrm(3, 0, d)); }
+        void dec32(Reg d)         { if (d >= 8) u8(rex(false, 0, d)); u8(0xFFu); u8(modrm(3, 1, d)); }
+        void neg32(Reg d)         { if (d >= 8) u8(rex(false, 0, d)); u8(0xF7u); u8(modrm(3, 3, d)); }
+        void shl32(Reg d, uint8_t n) { if (d >= 8) u8(rex(false, 0, d)); u8(0xC1u); u8(modrm(3, 4, d)); u8(n); }
+        void shr32(Reg d, uint8_t n) { if (d >= 8) u8(rex(false, 0, d)); u8(0xC1u); u8(modrm(3, 5, d)); u8(n); }
+        void sar32(Reg d, uint8_t n) { if (d >= 8) u8(rex(false, 0, d)); u8(0xC1u); u8(modrm(3, 7, d)); u8(n); }
+        void sub32Imm(Reg d, uint32_t imm) { if (d >= 8) u8(rex(false, 0, d)); u8(0x81u); u8(modrm(3, 5, d)); u32(imm); }
+        void and32Imm(Reg d, uint32_t imm) { if (d >= 8) u8(rex(false, 0, d)); u8(0x81u); u8(modrm(3, 4, d)); u32(imm); }
+        void or32Imm(Reg d, uint32_t imm)  { if (d >= 8) u8(rex(false, 0, d)); u8(0x81u); u8(modrm(3, 1, d)); u32(imm); }
+        void xor32Imm(Reg d, uint32_t imm) { if (d >= 8) u8(rex(false, 0, d)); u8(0x81u); u8(modrm(3, 6, d)); u32(imm); }
+        void sub32Mem(Reg dst, Reg base, int32_t disp) {
+            if (dst >= 8 || base >= 8) u8(rex(false, dst, base));
+            u8(0x2Bu); emitMem(dst, base, disp);
+        }
+        void cmp32Imm(Reg d, uint32_t imm) { if (d >= 8) u8(rex(false, 0, d)); u8(0x81u); u8(modrm(3, 7, d)); u32(imm); }
+        void test32Imm(Reg d, uint32_t imm){ if (d >= 8) u8(rex(false, 0, d)); u8(0xF7u); u8(modrm(3, 0, d)); u32(imm); }
+
+        void cmp8MemImm(Reg base, int32_t disp, uint8_t imm) {
+            if (base >= 8) u8(rex(false, 0, base));
+            u8(0x80u); emitMem(7, base, disp); u8(imm);
+        }
+        void cmp16MemImm(Reg base, int32_t disp, uint16_t imm) {
+            u8(0x66u);
+            if (base >= 8) u8(rex(false, 0, base));
+            u8(0x81u); emitMem(7, base, disp); u16(imm);
+        }
+        void dec16Mem(Reg base, int32_t disp) {
+            u8(0x66u);
+            if (base >= 8) u8(rex(false, 0, base));
+            u8(0xFFu); emitMem(1, base, disp);
+        }
+        void and8MemImm(Reg base, int32_t disp, uint8_t imm) {
+            if (base >= 8) u8(rex(false, 0, base));
+            u8(0x80u); emitMem(4, base, disp); u8(imm);
+        }
+        void or8MemImm(Reg base, int32_t disp, uint8_t imm) {
+            if (base >= 8) u8(rex(false, 0, base));
+            u8(0x80u); emitMem(1, base, disp); u8(imm);
+        }
+        void cdq() { u8(0x99u); }
+        void idivMem32(Reg base, int32_t disp) {
+            if (base >= 8) u8(rex(false, 0, base));
+            u8(0xF7u); emitMem(7, base, disp);
+        }
+
+        void cmov32(Cc cc, Reg dst, Reg src) {
+            if (dst >= 8 || src >= 8) u8(rex(false, dst, src));
+            u8(0x0Fu); u8(uint8_t(0x40u + cc)); u8(modrm(3, dst, src));
+        }
+        void setcc(Cc cc, Reg dst8) {
+            if (dst8 >= 4) u8(rex(false, 0, dst8));
+            u8(0x0Fu); u8(uint8_t(0x90u + cc)); u8(modrm(3, 0, dst8));
+        }
+        void callReg(Reg r) { if (r >= 8) u8(rex(false, 0, r)); u8(0xFFu); u8(modrm(3, 2, r)); }
+        void jmpMemIdx64(Reg base, Reg idx, int32_t disp) {
+            if (base >= 8 || idx >= 8) u8(rex(false, 0, base, idx));
+            u8(0xFFu); emitMemIdx(4, base, idx, 3, disp);
+        }
+        size_t jcc32(Cc cc) { u8(0x0Fu); u8(uint8_t(0x80u + cc)); const size_t p = pos; i32(0); return p; }
+        size_t jmp32()      { u8(0xE9u); const size_t p = pos; i32(0); return p; }
+        size_t jcc8(Cc cc)  { u8(uint8_t(0x70u + cc)); const size_t p = pos; u8(0); return p; }
+        size_t jmp8()       { u8(0xEBu); const size_t p = pos; u8(0); return p; }
+    };
+
+    const auto offOf = [this](const void* member) -> int32_t {
+        return int32_t(reinterpret_cast<const uint8_t*>(member) - reinterpret_cast<const uint8_t*>(this));
+    };
+    const int32_t offA = offOf(&a_);
+    const int32_t offB = offOf(&b_);
+    const int32_t offXy = offOf(xy_);
+    const int32_t offR = offOf(r_);
+    const int32_t offN = offOf(n_);
+    const int32_t offMMask = offOf(mMask_);
+    const int32_t offMSize = offOf(mSize_);
+    const int32_t offPc = offOf(&pc_);
+    const int32_t offSr = offOf(&sr_);
+    const int32_t offOmr = offOf(&omr_);
+    const int32_t offLa = offOf(&la_);
+    const int32_t offLc = offOf(&lc_);
+    const int32_t offSp = offOf(&sp_);
+    const int32_t offSsh = offOf(ssh_);
+    const int32_t offSsl = offOf(ssl_);
+    const int32_t offXPtr = offOf(&xPtr_);
+    const int32_t offYPtr = offOf(&yPtr_);
+    const int32_t offSsiRxData = offOf(&ssiRxData_);
+    const int32_t offSsiTxData = offOf(&ssiTxData_);
+    const int32_t offSsiRxFull = offOf(&ssiRxFull_);
+    const int32_t offSsiTxEmpty = offOf(&ssiTxEmpty_);
+    const int32_t offSsiTxWritten = offOf(&ssiTxWritten_);
+    const int32_t offHandlersBound = offOf(&handlersBound_);
+    const int32_t offRepActive = offOf(&repActive_);
+    const int32_t offJitSlots = offOf(jitSlots_);
+
+    uint16_t knownLoopStart[512];
+    int initIdx = 0;
+    while (initIdx < 512) {
+        knownLoopStart[initIdx] = 0xFFFFu;
+        ++initIdx;
+    }
+    int scanIdx = 0;
+    while (scanIdx < 510) {
+        if (dec_[scanIdx].kind == OP_DO_IMM) {
+            const uint16_t endA = uint16_t(pPtr_[scanIdx + 1] & 0xFFFFu);
+            if (endA < 512u) knownLoopStart[endA] = uint16_t(scanIdx + 2);
+        }
+        ++scanIdx;
+    }
+
+    X64 x{ static_cast<uint8_t*>(jitBuf_), 0, kJitCap, false };
+
+    struct SlotFixup { size_t patchPos; uint16_t targetSlot; };
+    struct PosFixup  { size_t patchPos; };
+    struct PeriphRdStub { size_t jaePatch; size_t resumePos; Reg addrReg; Reg dstReg; };
+    struct PeriphWrStub { size_t jaePatch; size_t resumePos; Reg addrReg; Reg valReg; uint16_t nextPc; bool checkSsi; };
+    struct StepExitStub { size_t jlePatch; uint16_t slotPc; };
+
+    std::vector<SlotFixup> slotFixups;
+    std::vector<PosFixup> exitFlushFixups;
+    std::vector<PosFixup> coldSsiFixups;
+    std::vector<PosFixup> dispatchPcFixups;
+    std::vector<PeriphRdStub> periphRdStubs;
+    std::vector<PeriphWrStub> periphWrStubs;
+    std::vector<StepExitStub> stepExitStubs;
+    slotFixups.reserve(256);
+    stepExitStubs.reserve(512);
+
+    // Prologue: save Win64 + SysV callee-saved regs and align stack to 16 bytes
+    x.push(RBX); x.push(RBP); x.push(RDI); x.push(RSI);
+    x.push(R12); x.push(R13); x.push(R14); x.push(R15);
+    x.sub64Imm8(RSP, 56);
+#if defined(_WIN32)
+    x.mov64(RBX, RCX);
+    x.mov32(R15, RDX);
+    x.store32(RSP, 32, RDX);
+    x.store64(RSP, 40, R8);
+#else
+    x.mov64(RBX, RDI);
+    x.mov32(R15, RSI);
+    x.store32(RSP, 32, RSI);
+    x.store64(RSP, 40, RDX);
+#endif
+    x.load64(RDI, RBX, offXPtr);
+    x.load64(RSI, RBX, offYPtr);
+    x.load64(R12, RBX, offA);
+    x.load64(R13, RBX, offB);
+    x.load16z(R14, RBX, offSr);
+
+    const size_t posDispatchPc = x.pos;
+    x.load16z(RAX, RBX, offPc);
+    x.cmp32Imm(RAX, 512u);
+    exitFlushFixups.push_back({ x.jcc32(CC_AE) });
+    x.jmpMemIdx64(RBX, RAX, offJitSlots);
+
+    const size_t posExitFlush = x.pos;
+    x.store64(RBX, offA, R12);
+    x.store64(RBX, offB, R13);
+    x.store16(RBX, offSr, R14);
+    x.load32(RAX, RSP, 32);
+    x.sub32(RAX, R15);
+    x.add64Imm8(RSP, 56);
+    x.pop(R15); x.pop(R14); x.pop(R13); x.pop(R12);
+    x.pop(RSI); x.pop(RDI); x.pop(RBP); x.pop(RBX);
+    x.ret();
+
+    const size_t posColdSsiExit = x.pos;
+    x.storeImm8(RBX, offSsiTxWritten, 0);
+    x.load32(RAX, RBX, offSsiTxData);
+    x.load64(RCX, RSP, 40);
+    x.store32(RCX, 0, RAX);
+    x.store64(RBX, offA, R12);
+    x.store64(RBX, offB, R13);
+    x.store16(RBX, offSr, R14);
+    x.load32(RAX, RSP, 32);
+    x.sub32(RAX, R15);
+    x.or32Imm(RAX, 0x40000000u);
+    x.add64Imm8(RSP, 56);
+    x.pop(R15); x.pop(R14); x.pop(R13); x.pop(R12);
+    x.pop(RSI); x.pop(RDI); x.pop(RBP); x.pop(RBX);
+    x.ret();
+
+    // Emit accumulator 24-bit limit into dstReg (clobbers RAX, RCX, RDX; updates SR_L in R14)
+    auto emitLimAcc = [&](Reg accReg, Reg dstReg) {
+        x.mov64(RAX, accReg);
+        x.test32Imm(R14, SR_S0 | SR_S1);
+        const size_t jNoScale = x.jcc8(CC_E);
+        x.test32Imm(R14, SR_S1);
+        const size_t jS0 = x.jcc8(CC_E);
+        x.add64(RAX, RAX);
+        const size_t jDoneScale = x.jmp8();
+        x.patchRel8(jS0, x.pos);
+        x.sar64(RAX, 1);
+        x.patchRel8(jNoScale, x.pos);
+        x.patchRel8(jDoneScale, x.pos);
+
+        x.mov64(RCX, RAX);
+        x.sar64(RCX, 47);
+        x.add64Imm8(RCX, 1);
+        x.cmp32Imm(RCX, 1u);
+        const size_t jSat = x.jcc8(CC_A);
+        x.shr64(RAX, 24);
+        x.and32Imm(RAX, 0x00FFFFFFu);
+        const size_t jDone = x.jmp8();
+        x.patchRel8(jSat, x.pos);
+        x.or32Imm(R14, SR_L);
+        x.test64(RAX, RAX);
+        x.movImm32(RAX, 0x007FFFFFu);
+        x.movImm32(RCX, 0x00800000u);
+        x.cmov32(CC_S, RAX, RCX);
+        x.patchRel8(jDone, x.pos);
+        if (dstReg != RAX) x.mov32(dstReg, RAX);
+    };
+
+    // Emit CCR basic/full from res in RBP, optional carry in CL, ovf in DL (clobbers RAX, RCX, RDX)
+    auto emitCcr = [&](bool fullWithCarryInCl, bool hasOvfInDl, bool needUe) {
+        const uint32_t clrMask = needUe
+            ? (fullWithCarryInCl ? 0xFFC0u : 0xFFC1u)
+            : (fullWithCarryInCl ? 0xFFF0u : 0xFFF1u);
+        x.and32Imm(R14, clrMask);
+        if (fullWithCarryInCl) {
+            x.movzx8(RCX, RCX);
+            x.or32(R14, RCX);
+        }
+        if (hasOvfInDl) {
+            x.mov32(RAX, R14);
+            x.or32Imm(RAX, SR_V | SR_L);
+            x.movzx8(RDX, RDX);
+            x.test32(RDX, RDX);
+            x.cmov32(CC_NE, R14, RAX);
+        }
+        x.mov32(RAX, R14);
+        x.or32Imm(RAX, SR_Z);
+        x.test64(RBP, RBP);
+        x.cmov32(CC_E, R14, RAX);
+        x.mov32(RAX, R14);
+        x.or32Imm(RAX, SR_N);
+        x.test64(RBP, RBP);
+        x.cmov32(CC_S, R14, RAX);
+        if (!needUe) return;
+
+        x.mov64(RAX, RBP);
+        x.test32Imm(R14, SR_S0 | SR_S1);
+        const size_t jNoScale = x.jcc8(CC_E);
+        x.test32Imm(R14, SR_S1);
+        const size_t jS0 = x.jcc8(CC_E);
+        x.add64(RAX, RAX);
+        const size_t jDoneScale = x.jmp8();
+        x.patchRel8(jS0, x.pos);
+        x.sar64(RAX, 1);
+        x.patchRel8(jNoScale, x.pos);
+        x.patchRel8(jDoneScale, x.pos);
+
+        x.mov32(RDX, R14);
+        x.or32Imm(RDX, SR_E);
+        x.mov64(RCX, RAX);
+        x.sar64(RCX, 47);
+        x.add64Imm8(RCX, 1);
+        x.cmp32Imm(RCX, 1u);
+        x.cmov32(CC_A, R14, RDX);
+
+        x.mov32(RDX, R14);
+        x.or32Imm(RDX, SR_U);
+        x.shr64(RAX, 46);
+        x.mov32(RCX, RAX);
+        x.shr32(RCX, 1);
+        x.xor32(RAX, RCX);
+        x.test32Imm(RAX, 1u);
+        x.cmov32(CC_E, R14, RDX);
+    };
+
+    auto canJitAlu = [](uint8_t b) -> bool {
+        if (b == 0u || (b & 0x80u) != 0u) return true;
+        if (b & 0x40u) {
+            const uint8_t op3 = uint8_t(b & 7u);
+            return op3 == 0u || op3 == 1u || op3 == 4u || op3 == 5u;
+        }
+        const uint8_t op6 = uint8_t(b & 0x37u);
+        return op6 == 0x01u || op6 == 0x03u || op6 == 0x05u
+            || op6 == 0x10u || op6 == 0x13u || op6 == 0x14u
+            || op6 == 0x20u || op6 == 0x22u || op6 == 0x30u
+            || op6 == 0x32u || op6 == 0x36u;
+    };
+
+    // Emit ALU into RBP; returns true if RBP holds a new accumulator value for dstIsBOut
+    auto emitAlu = [&](const DecodedOp& d, bool& dstIsBOut) -> bool {
+        const uint8_t b = d.alu;
+        dstIsBOut = (b & 0x08u) != 0u;
+        if (b == 0u) return false;
+        const bool doCcr = (d.needCcr != 0u);
+        const bool needUe = (d.needCcr & 2u) != 0u;
+
+        if (b & 0x80u) {
+            const uint8_t m = d.f4;
+            dstIsBOut = (m & 0x20u) != 0u;
+            x.load32(RAX, RBX, offXy + int32_t(m & 3u) * 4);
+            x.shl32(RAX, 8); x.sar32(RAX, 8); x.movsxd(RAX, RAX);
+            x.load32(RCX, RBX, offXy + int32_t((m >> 2) & 3u) * 4);
+            x.shl32(RCX, 8); x.sar32(RCX, 8); x.movsxd(RCX, RCX);
+            x.imul64(RAX, RCX);
+            x.add64(RAX, RAX);
+            if (m & 0x10u) x.neg64(RAX);
+            if (m & 0x40u) x.add64(RAX, dstIsBOut ? R13 : R12);
+            if (m & 0x80u) {
+                x.test32Imm(R14, SR_S0 | SR_S1);
+                const size_t jScale = x.jcc8(CC_NE);
+                x.add64Imm32(RAX, 0x00800000);
+                x.test32Imm(RAX, 0x00FFFFFFu);
+                const size_t jNoTie = x.jcc8(CC_NE);
+                x.btr64Imm8(RAX, 24);
+                x.patchRel8(jNoTie, x.pos);
+                x.and64Imm32(RAX, -0x01000000);
+                const size_t jRndDone = x.jmp8();
+                x.patchRel8(jScale, x.pos);
+                x.test32Imm(R14, SR_S1);
+                const size_t jS0 = x.jcc8(CC_E);
+                x.add64Imm32(RAX, 0x00400000);
+                x.test32Imm(RAX, 0x007FFFFFu);
+                const size_t jNt1 = x.jcc8(CC_NE);
+                x.btr64Imm8(RAX, 23);
+                x.patchRel8(jNt1, x.pos);
+                x.and64Imm32(RAX, -0x00800000);
+                const size_t jDone1 = x.jmp8();
+                x.patchRel8(jS0, x.pos);
+                x.add64Imm32(RAX, 0x01000000);
+                x.test32Imm(RAX, 0x01FFFFFFu);
+                const size_t jNt0 = x.jcc8(CC_NE);
+                x.btr64Imm8(RAX, 25);
+                x.patchRel8(jNt0, x.pos);
+                x.and64Imm32(RAX, -0x02000000);
+                x.patchRel8(jDone1, x.pos);
+                x.patchRel8(jRndDone, x.pos);
+            }
+            x.mov64(RBP, RAX);
+            x.shl64(RBP, 8);
+            x.sar64(RBP, 8);
+            if (!doCcr) {
+                x.mov32(RDX, R14);
+                x.or32Imm(RDX, SR_L);
+                x.cmp64(RBP, RAX);
+                x.cmov32(CC_NE, R14, RDX);
+                return true;
+            }
+            x.cmp64(RBP, RAX);
+            x.setcc(CC_NE, RDX);
+            emitCcr(false, true, needUe);
+            return true;
+        }
+
+        const Reg dstAcc = dstIsBOut ? R13 : R12;
+        const Reg srcAcc = dstIsBOut ? R12 : R13;
+        auto emitAddSub56 = [&](bool isSub, bool writeDst) -> bool {
+            x.shl64(RAX, 8);
+            x.shl64(RCX, 8);
+            if (!doCcr) {
+                x.mov32(RDX, R14);
+                x.or32Imm(RDX, SR_L);
+                if (isSub) x.sub64(RAX, RCX);
+                if (!isSub) x.add64(RAX, RCX);
+                x.cmov32(CC_O, R14, RDX);
+                if (writeDst) {
+                    x.sar64(RAX, 8);
+                    x.mov64(RBP, RAX);
+                }
+                return writeDst;
+            }
+            if (isSub) x.sub64(RAX, RCX);
+            if (!isSub) x.add64(RAX, RCX);
+            x.setcc(CC_B, RCX);
+            x.setcc(CC_O, RDX);
+            x.sar64(RAX, 8);
+            x.mov64(RBP, RAX);
+            emitCcr(true, true, needUe);
+            return writeDst;
+        };
+
+        if (b & 0x40u) {
+            const uint8_t j = uint8_t((b >> 4) & 3u);
+            const uint8_t xyIdx = uint8_t(((j & 1u) << 1) | (j >> 1));
+            const uint8_t op3 = uint8_t(b & 7u);
+            x.load32(RCX, RBX, offXy + int32_t(xyIdx) * 4);
+            x.shl64(RCX, 40);
+            x.sar64(RCX, 16);
+            if (op3 == 1u) {
+                x.mov64(RBP, RCX);
+                return true;
+            }
+            x.mov64(RAX, dstAcc);
+            return emitAddSub56(op3 != 0u, op3 != 5u);
+        }
+
+        const uint8_t op6 = uint8_t(b & 0x37u);
+        if (op6 == 0x01u) {
+            x.mov64(RBP, srcAcc);
+            return true;
+        }
+        if (op6 == 0x03u) {
+            if (doCcr) {
+                x.mov64(RBP, dstAcc);
+                emitCcr(false, false, needUe);
+            }
+            return false;
+        }
+        if (op6 == 0x13u) {
+            x.xor32(RBP, RBP);
+            if (doCcr) {
+                x.and32Imm(R14, uint32_t(~(SR_V | SR_N | SR_E)) & 0xFFFFu);
+                x.or32Imm(R14, SR_Z | SR_U);
+            }
+            return true;
+        }
+        if (op6 == 0x05u || op6 == 0x10u || op6 == 0x14u) {
+            x.mov64(RAX, dstAcc);
+            x.mov64(RCX, srcAcc);
+            return emitAddSub56(op6 != 0x10u, op6 != 0x05u);
+        }
+        if (op6 == 0x20u || op6 == 0x30u) {
+            const int hiIdx = (op6 == 0x20u) ? 1 : 3;
+            const int loIdx = (op6 == 0x20u) ? 0 : 2;
+            x.load32(RCX, RBX, offXy + hiIdx * 4);
+            x.shl64(RCX, 40);
+            x.sar64(RCX, 16);
+            x.load32(RDX, RBX, offXy + loIdx * 4);
+            x.and32Imm(RDX, 0x00FFFFFFu);
+            x.or64(RCX, RDX);
+            x.mov64(RAX, dstAcc);
+            return emitAddSub56(false, true);
+        }
+        if (op6 == 0x22u) {
+            x.mov64(RBP, dstAcc);
+            x.sar64(RBP, 1);
+            if (doCcr) {
+                x.setcc(CC_B, RCX);
+                emitCcr(true, false, needUe);
+            }
+            return true;
+        }
+        if (op6 == 0x32u) {
+            x.mov64(RAX, dstAcc);
+            x.mov64(RCX, dstAcc);
+            return emitAddSub56(false, true);
+        }
+        // op6 == 0x36 (NEG D: 0 - dstAcc)
+        x.xor32(RAX, RAX);
+        x.mov64(RCX, dstAcc);
+        return emitAddSub56(true, true);
+    };
+
+    // Emit AGU for eaFast (modes 0..5, 7) -> address in dstAddr (R10 or R11); clobbers RAX, RCX, RDX
+    auto emitEa = [&](uint8_t mmrrr, Reg dstAddr) {
+        const uint8_t mode = uint8_t((mmrrr >> 3) & 7u);
+        const uint8_t r = uint8_t(mmrrr & 7u);
+        x.load16z(RAX, RBX, offR + int32_t(r) * 2);
+        if (mode == 4u) {
+            x.mov32(dstAddr, RAX);
+            return;
+        }
+        x.mov32(dstAddr, RAX);
+        x.load16z(RCX, RBX, offMMask + int32_t(r) * 2);
+        x.and32(RCX, RAX);
+        x.sub32(RAX, RCX);
+        if (mode == 3u) {
+            x.inc32(RAX);
+            x.mov32(RDX, RAX);
+            x.sub32Mem(RDX, RBX, offMSize + int32_t(r) * 4);
+            x.cmov32(CC_GE, RAX, RDX);
+            x.add32(RCX, RAX);
+            x.store16(RBX, offR + int32_t(r) * 2, RCX);
+            return;
+        }
+        if (mode == 2u || mode == 7u) {
+            x.load32(RDX, RBX, offMSize + int32_t(r) * 4);
+            x.dec32(RAX);
+            x.add32(RDX, RAX);
+            x.test32(RAX, RAX);
+            x.cmov32(CC_S, RAX, RDX);
+            x.mov32(RDX, RAX);
+            x.sub32Mem(RDX, RBX, offMSize + int32_t(r) * 4);
+            x.cmov32(CC_GE, RAX, RDX);
+            x.add32(RCX, RAX);
+            x.store16(RBX, offR + int32_t(r) * 2, RCX);
+            if (mode == 7u) {
+                x.and32Imm(RCX, 0xFFFFu);
+                x.mov32(dstAddr, RCX);
+            }
+            return;
+        }
+        x.load16s(RDX, RBX, offN + int32_t(r) * 2);
+        if (mode == 0u) x.neg32(RDX);
+        x.load32(R8, RBX, offMSize + int32_t(r) * 4);
+        x.add32(RAX, RDX);
+        x.mov32(RDX, RAX);
+        x.add32(RDX, R8);
+        x.test32(RAX, RAX);
+        x.cmov32(CC_S, RAX, RDX);
+        x.mov32(RDX, RAX);
+        x.sub32(RDX, R8);
+        x.cmov32(CC_GE, RAX, RDX);
+        x.cmp32(RAX, R8);
+        const size_t jFastOk = x.jcc8(CC_B);
+        x.cdq();
+        x.idivMem32(RBX, offMSize + int32_t(r) * 4);
+        x.mov32(RAX, RDX);
+        x.add32(RDX, R8);
+        x.test32(RAX, RAX);
+        x.cmov32(CC_S, RAX, RDX);
+        x.patchRel8(jFastOk, x.pos);
+        x.add32(RCX, RAX);
+        if (mode != 5u) x.store16(RBX, offR + int32_t(r) * 2, RCX);
+        if (mode == 5u) {
+            x.and32Imm(RCX, 0xFFFFu);
+            x.mov32(dstAddr, RCX);
+        }
+    };
+
+    auto emitDualEa = [&](uint8_t mmrrr, Reg dstAddr) {
+        const uint8_t mm = uint8_t(mmrrr >> 3);
+        const uint8_t r = uint8_t(mmrrr & 7u);
+        if (mm == 0u) { emitEa(uint8_t((4u << 3) | r), dstAddr); return; }
+        if (mm == 3u) { emitEa(uint8_t((3u << 3) | r), dstAddr); return; }
+        if (mm == 2u) { emitEa(uint8_t((2u << 3) | r), dstAddr); return; }
+        emitEa(uint8_t((1u << 3) | r), dstAddr);
+    };
+
+    auto emitRdReg5 = [&](uint8_t reg, Reg dst32) {
+        if (reg >= 0x04u && reg <= 0x07u) {
+            x.load32(dst32, RBX, offXy + int32_t(reg - 0x04u) * 4);
+            return;
+        }
+        if (reg == 0x08u || reg == 0x09u) {
+            x.mov32(dst32, (reg == 0x08u) ? R12 : R13);
+            x.and32Imm(dst32, 0x00FFFFFFu);
+            return;
+        }
+        if (reg == 0x0Au || reg == 0x0Bu) {
+            x.mov64(RAX, (reg == 0x0Au) ? R12 : R13);
+            x.sar64(RAX, 48);
+            x.and32Imm(RAX, 0x00FFFFFFu);
+            if (dst32 != RAX) x.mov32(dst32, RAX);
+            return;
+        }
+        if (reg == 0x0Cu || reg == 0x0Du) {
+            x.mov64(RAX, (reg == 0x0Cu) ? R12 : R13);
+            x.shr64(RAX, 24);
+            x.and32Imm(RAX, 0x00FFFFFFu);
+            if (dst32 != RAX) x.mov32(dst32, RAX);
+            return;
+        }
+        if (reg == 0x0Eu || reg == 0x0Fu) {
+            emitLimAcc((reg == 0x0Eu) ? R12 : R13, dst32);
+            return;
+        }
+        if (reg >= 0x10u && reg <= 0x17u) {
+            x.load16z(dst32, RBX, offR + int32_t(reg & 7u) * 2);
+            return;
+        }
+        if (reg >= 0x18u && reg <= 0x1Fu) {
+            x.load16z(dst32, RBX, offN + int32_t(reg & 7u) * 2);
+            return;
+        }
+        x.xor32(dst32, dst32);
+    };
+
+    auto emitWrReg5 = [&](uint8_t reg, Reg src32) {
+        if (reg >= 0x04u && reg <= 0x07u) {
+            x.mov32(RAX, src32);
+            x.and32Imm(RAX, 0x00FFFFFFu);
+            x.store32(RBX, offXy + int32_t(reg - 0x04u) * 4, RAX);
+            return;
+        }
+        if (reg == 0x08u || reg == 0x09u) {
+            const Reg acc = (reg == 0x08u) ? R12 : R13;
+            x.mov32(RAX, src32);
+            x.and32Imm(RAX, 0x00FFFFFFu);
+            x.and64Imm32(acc, -0x01000000);
+            x.or64(acc, RAX);
+            return;
+        }
+        if (reg == 0x0Au || reg == 0x0Bu) {
+            const Reg acc = (reg == 0x0Au) ? R12 : R13;
+            x.mov32(RAX, src32);
+            x.shl64(RAX, 56);
+            x.sar64(RAX, 8);
+            x.shl64(acc, 16);
+            x.shr64(acc, 16);
+            x.or64(acc, RAX);
+            return;
+        }
+        if (reg == 0x0Cu || reg == 0x0Du) {
+            const Reg acc = (reg == 0x0Cu) ? R12 : R13;
+            x.mov32(RAX, src32);
+            x.and32Imm(RAX, 0x00FFFFFFu);
+            x.shl64(RAX, 24);
+            x.movImm64(RCX, ~0x0000FFFFFF000000ULL);
+            x.mov64(RDX, acc);
+            x.u8(X64::rex(true, RCX, RDX)); x.u8(0x21u); x.u8(X64::modrm(3, RCX, RDX)); // and rdx, rcx
+            x.or64(RDX, RAX);
+            x.shl64(RDX, 8);
+            x.sar64(RDX, 8);
+            x.mov64(acc, RDX);
+            return;
+        }
+        if (reg == 0x0Eu || reg == 0x0Fu) {
+            const Reg acc = (reg == 0x0Eu) ? R12 : R13;
+            x.mov32(RAX, src32);
+            x.shl64(RAX, 40);
+            x.sar64(RAX, 16);
+            x.mov64(acc, RAX);
+            return;
+        }
+        if (reg >= 0x10u && reg <= 0x17u) {
+            x.store16(RBX, offR + int32_t(reg & 7u) * 2, src32);
+            return;
+        }
+        if (reg >= 0x18u && reg <= 0x1Fu) {
+            x.store16(RBX, offN + int32_t(reg & 7u) * 2, src32);
+        }
+    };
+
+    auto emitReadMemX = [&](Reg dst32, Reg addr32) {
+        x.cmp32Imm(addr32, 0xFFC0u);
+        const size_t jPeriph = x.jcc32(CC_AE);
+        x.loadIdx32(dst32, RDI, addr32, 2);
+        periphRdStubs.push_back({ jPeriph, x.pos, addr32, dst32 });
+    };
+
+    auto emitWriteMemX = [&](Reg addr32, Reg val32, uint16_t nextPc, bool checkSsi) {
+        x.cmp32Imm(addr32, 0xFFC0u);
+        const size_t jPeriph = x.jcc32(CC_AE);
+        x.mov32(RAX, val32);
+        x.and32Imm(RAX, 0x00FFFFFFu);
+        x.storeIdx32(RDI, addr32, 2, RAX);
+        periphWrStubs.push_back({ jPeriph, x.pos, addr32, val32, nextPc, checkSsi });
+    };
+
+    auto emitWriteMemY = [&](Reg addr32, Reg val32) {
+        x.mov32(RAX, val32);
+        x.and32Imm(RAX, 0x00FFFFFFu);
+        x.storeIdx32(RSI, addr32, 2, RAX);
+    };
+
+    // Evaluate DSP56002 condition code cc (0..15); returns X64 Cc that is TRUE when DSP condOk(cc) is TRUE!
+    auto emitTestCond = [&](uint8_t cc) -> Cc {
+        const uint8_t c = uint8_t(cc & 0xFu);
+        if (c == 0x0u) { x.test32Imm(R14, SR_C); return CC_E; }
+        if (c == 0x8u) { x.test32Imm(R14, SR_C); return CC_NE; }
+        if (c == 0x2u) { x.test32Imm(R14, SR_Z); return CC_E; }
+        if (c == 0xAu) { x.test32Imm(R14, SR_Z); return CC_NE; }
+        if (c == 0x3u) { x.test32Imm(R14, SR_N); return CC_E; }
+        if (c == 0xBu) { x.test32Imm(R14, SR_N); return CC_NE; }
+        if (c == 0x5u) { x.test32Imm(R14, SR_E); return CC_E; }
+        if (c == 0xDu) { x.test32Imm(R14, SR_E); return CC_NE; }
+        if (c == 0x6u) { x.test32Imm(R14, SR_L); return CC_E; }
+        if (c == 0xEu) { x.test32Imm(R14, SR_L); return CC_NE; }
+        if (c == 0x1u || c == 0x9u) {
+            x.mov32(RAX, R14);
+            x.shr32(RAX, 2);
+            x.xor32(RAX, R14);
+            x.test32Imm(RAX, 0x02u);
+            return (c == 0x1u) ? CC_E : CC_NE;
+        }
+        if (c == 0x7u || c == 0xFu) {
+            x.mov32(RAX, R14);
+            x.shl32(RAX, 2);
+            x.xor32(RAX, R14);
+            x.and32Imm(RAX, 0x08u);
+            x.mov32(RCX, R14);
+            x.and32Imm(RCX, 0x04u);
+            x.or32(RAX, RCX);
+            return (c == 0x7u) ? CC_E : CC_NE;
+        }
+        // 0x4 (NN) and 0xC (NR): NR = Z || (!U && !E)
+        x.test32Imm(R14, SR_Z);
+        x.setcc(CC_NE, RAX);
+        x.test32Imm(R14, SR_U | SR_E);
+        x.setcc(CC_E, RCX);
+        x.or32(RAX, RCX);
+        x.test32Imm(RAX, 0xFFu);
+        return (c == 0xCu) ? CC_NE : CC_E;
+    };
+
+    auto emitDoCheckIfLa = [&](uint16_t addr) {
+        if (!canBeLa[addr]) return;
+        x.test32Imm(R14, SR_LF);
+        const size_t jNoLf = x.jcc8(CC_E);
+        x.cmp16MemImm(RBX, offLa, addr);
+        const size_t jNotLa = x.jcc8(CC_NE);
+        x.cmp16MemImm(RBX, offLc, 1u);
+        const size_t jPop = x.jcc8(CC_E);
+        x.dec16Mem(RBX, offLc);
+        x.load8z(RAX, RBX, offSp);
+        x.loadIdx16z(RAX, RBX, RAX, 1, offSsh);
+        if (knownLoopStart[addr] < 512u) {
+            x.cmp32Imm(RAX, knownLoopStart[addr]);
+            slotFixups.push_back({ x.jcc32(CC_E), knownLoopStart[addr] });
+        }
+        x.store16(RBX, offPc, RAX);
+        dispatchPcFixups.push_back({ x.jmp32() });
+
+        x.patchRel8(jPop, x.pos);
+        x.load8z(RAX, RBX, offSp);
+        x.loadIdx16z(RCX, RBX, RAX, 1, offSsl);
+        x.and32Imm(RCX, SR_LF);
+        x.and32Imm(R14, 0x7FFFu);
+        x.or32(R14, RCX);
+        x.dec32(RAX);
+        x.and32Imm(RAX, 0x0Fu);
+        x.loadIdx16z(RCX, RBX, RAX, 1, offSsh);
+        x.loadIdx16z(RDX, RBX, RAX, 1, offSsl);
+        x.store16(RBX, offLa, RCX);
+        x.store16(RBX, offLc, RDX);
+        x.dec32(RAX);
+        x.and32Imm(RAX, 0x0Fu);
+        x.store8(RBX, offSp, RAX);
+
+        x.patchRel8(jNoLf, x.pos);
+        x.patchRel8(jNotLa, x.pos);
+    };
+
+    auto emitColdSlot = [&](uint16_t addr) {
+        x.store64(RBX, offA, R12);
+        x.store64(RBX, offB, R13);
+        x.store16(RBX, offSr, R14);
+#if defined(_WIN32)
+        x.mov64(RCX, RBX);
+        x.movImm32(RDX, addr);
+#else
+        x.mov64(RDI, RBX);
+        x.movImm32(RSI, addr);
+#endif
+        x.movImm64(RAX, reinterpret_cast<uint64_t>(&Dsp56002::jitExecCold));
+        x.callReg(RAX);
+        x.sub32(R15, RAX);
+        x.load64(RDI, RBX, offXPtr);
+        x.load64(RSI, RBX, offYPtr);
+        x.load64(R12, RBX, offA);
+        x.load64(R13, RBX, offB);
+        x.load16z(R14, RBX, offSr);
+        x.cmp8MemImm(RBX, offSsiTxWritten, 0u);
+        coldSsiFixups.push_back({ x.jcc32(CC_NE) });
+        x.cmp8MemImm(RBX, offHandlersBound, 0u);
+        exitFlushFixups.push_back({ x.jcc32(CC_E) });
+        x.cmp8MemImm(RBX, offRepActive, 0u);
+        exitFlushFixups.push_back({ x.jcc32(CC_NE) });
+        dispatchPcFixups.push_back({ x.jmp32() });
+    };
+
+    auto rdXY2 = [&](uint8_t idx2, bool isY, Reg dst32) {
+        const uint8_t reg5 = (idx2 < 2u) ? uint8_t((isY ? 0x06u : 0x04u) + idx2) : uint8_t(0x0Cu + idx2);
+        emitRdReg5(reg5, dst32);
+    };
+    auto wrXY2 = [&](uint8_t idx2, bool isY, Reg src32) {
+        const uint8_t reg5 = (idx2 < 2u) ? uint8_t((isY ? 0x06u : 0x04u) + idx2) : uint8_t(0x0Cu + idx2);
+        emitWrReg5(reg5, src32);
+    };
+
+    uint16_t addr = 0;
+    while (addr < 512u) {
+        jitSlots_[addr] = x.buf + x.pos;
+        x.test32(R15, R15);
+        stepExitStubs.push_back({ x.jcc32(CC_LE), addr });
+        x.dec32(R15);
+
+        const DecodedOp& d = dec_[addr];
+        const OpKind k = d.kind;
+        const bool isPar = (k == OP_NOP)
+            || (k >= OP_ALU_ONLY && k <= OP_L_RD)
+            || (k >= OP_DUAL_RR_MPY && k <= OP_SXY_EXT);
+
+        if (isPar && !canJitAlu(d.alu)) {
+            emitColdSlot(addr);
+            ++addr;
+            continue;
+        }
+
+        if (k == OP_NOP) {
+            emitDoCheckIfLa(addr);
+            ++addr;
+            continue;
+        }
+        if (k == OP_ALU_ONLY || k == OP_ALU_MPY) {
+            bool dstB = false;
+            if (emitAlu(d, dstB)) x.mov64(dstB ? R13 : R12, RBP);
+            emitDoCheckIfLa(addr);
+            ++addr;
+            continue;
+        }
+        if (k >= OP_DUAL_RR_MPY && k <= OP_DUAL_XY) {
+            bool dstB = false;
+            const bool hasAlu = emitAlu(d, dstB);
+            emitDualEa(d.f1, R10);
+            emitDualEa(d.f2, R11);
+            const bool wx = (d.f3 & 1u) != 0u;
+            const bool wy = (d.f3 & 2u) != 0u;
+            if (wx) emitReadMemX(R8, R10);
+            if (!wx) rdXY2(uint8_t(d.f0 & 3u), false, R8);
+            if (wy) x.loadIdx32(R9, RSI, R11, 2);
+            if (!wy) rdXY2(uint8_t(d.f0 >> 2), true, R9);
+            if (hasAlu) x.mov64(dstB ? R13 : R12, RBP);
+            if (wx) wrXY2(uint8_t(d.f0 & 3u), false, R8);
+            if (wy) wrXY2(uint8_t(d.f0 >> 2), true, R9);
+            if (!wy) emitWriteMemY(R11, R9);
+            if (!wx) emitWriteMemX(R10, R8, uint16_t(addr + 1u), !canBeLa[addr]);
+            emitDoCheckIfLa(addr);
+            ++addr;
+            continue;
+        }
+        if (k >= OP_SX_RD_NOP && k <= OP_SY_WR_ALU) {
+            const bool isY = (k >= OP_SY_RD_NOP);
+            const bool isRd = (k == OP_SX_RD_NOP || k == OP_SX_RD_MPY || k == OP_SX_RD_ALU
+                            || k == OP_SY_RD_NOP || k == OP_SY_RD_MPY || k == OP_SY_RD_ALU);
+            bool dstB = false;
+            const bool hasAlu = emitAlu(d, dstB);
+            if (d.f2 != 0u) emitEa(d.f1, R10);
+            if (d.f2 == 0u) x.movImm32(R10, d.f1);
+            if (isRd && !isY) emitReadMemX(R8, R10);
+            if (isRd && isY)  x.loadIdx32(R8, RSI, R10, 2);
+            if (!isRd) emitRdReg5(d.f0, R8);
+            if (hasAlu) x.mov64(dstB ? R13 : R12, RBP);
+            if (isRd) emitWrReg5(d.f0, R8);
+            if (!isRd && isY)  emitWriteMemY(R10, R8);
+            if (!isRd && !isY) emitWriteMemX(R10, R8, uint16_t(addr + 1u), !canBeLa[addr]);
+            emitDoCheckIfLa(addr);
+            ++addr;
+            continue;
+        }
+        if (k == OP_L_RD) {
+            bool dstB = false;
+            const bool hasAlu = emitAlu(d, dstB);
+            if (d.f2 != 0u) emitEa(d.f1, R10);
+            if (d.f2 == 0u) x.movImm32(R10, d.f1);
+            emitReadMemX(R8, R10);
+            x.loadIdx32(R9, RSI, R10, 2);
+            x.and32Imm(R8, 0x00FFFFFFu);
+            x.and32Imm(R9, 0x00FFFFFFu);
+            if (d.f0 <= 1u) {
+                const Reg acc = (d.f0 == 0u) ? R12 : R13;
+                x.mov64(RAX, acc);
+                x.sar64(RAX, 48);
+                x.shl64(RAX, 48);
+                if (hasAlu) x.mov64(dstB ? R13 : R12, RBP);
+                x.shl64(R8, 24);
+                x.or64(RAX, R8);
+                x.or64(RAX, R9);
+                x.mov64(acc, RAX);
+            }
+            if (d.f0 == 2u || d.f0 == 3u) {
+                if (hasAlu) x.mov64(dstB ? R13 : R12, RBP);
+                const int32_t base = (d.f0 == 2u) ? 0 : 8;
+                x.store32(RBX, offXy + base + 4, R8);
+                x.store32(RBX, offXy + base, R9);
+            }
+            if (d.f0 == 4u || d.f0 == 5u) {
+                if (hasAlu) x.mov64(dstB ? R13 : R12, RBP);
+                x.shl64(R8, 40);
+                x.sar64(R8, 16);
+                x.or64(R8, R9);
+                x.mov64((d.f0 == 4u) ? R12 : R13, R8);
+            }
+            if (d.f0 >= 6u) {
+                x.shl64(R8, 40);
+                x.sar64(R8, 16);
+                x.shl64(R9, 40);
+                x.sar64(R9, 16);
+                x.mov64((d.f0 == 6u) ? R12 : R13, R8);
+                x.mov64((d.f0 == 6u) ? R13 : R12, R9);
+            }
+            emitDoCheckIfLa(addr);
+            ++addr;
+            continue;
+        }
+        if (k == OP_SXY_EXT && !canBeLa[addr] && addr + 1u < 512u) {
+            const uint32_t ext = pPtr_[addr + 1u] & 0xFFFFFFu;
+            bool dstB = false;
+            const bool hasAlu = emitAlu(d, dstB);
+            const bool isRd = (d.f1 & 1u) != 0u;
+            const bool isY  = (d.f1 & 2u) != 0u;
+            const bool isIm = (d.f1 & 4u) != 0u;
+            if (isRd && isIm) x.movImm32(R8, ext);
+            if (isRd && !isIm) {
+                x.movImm32(R10, ext & 0xFFFFu);
+                if (isY) x.loadIdx32(R8, RSI, R10, 2);
+                if (!isY) emitReadMemX(R8, R10);
+            }
+            if (!isRd) {
+                x.movImm32(R10, ext & 0xFFFFu);
+                emitRdReg5(d.f0, R8);
+            }
+            if (hasAlu) x.mov64(dstB ? R13 : R12, RBP);
+            if (isRd) emitWrReg5(d.f0, R8);
+            if (!isRd && isY) emitWriteMemY(R10, R8);
+            if (!isRd && !isY) emitWriteMemX(R10, R8, uint16_t(addr + 2u), true);
+            if (addr + 2u < 512u) slotFixups.push_back({ x.jmp32(), uint16_t(addr + 2u) });
+            if (addr + 2u >= 512u) {
+                x.storeImm16(RBX, offPc, uint16_t(addr + 2u));
+                exitFlushFixups.push_back({ x.jmp32() });
+            }
+            ++addr;
+            continue;
+        }
+        if (k == OP_MOVE_XR || k == OP_MOVE_RY) {
+            const bool isRY = (k == OP_MOVE_RY);
+            bool dstB = false;
+            const bool hasAlu = emitAlu(d, dstB);
+            emitEa(uint8_t(d.f0 & 0x3Fu), R10);
+            emitLimAcc((d.f1 & 4u) ? R13 : R12, R9);
+            const bool isRd = (d.f0 & 0x40u) != 0u;
+            if (isRd && !isRY) emitReadMemX(R8, R10);
+            if (isRd && isRY)  x.loadIdx32(R8, RSI, R10, 2);
+            if (!isRd) rdXY2(uint8_t(d.f1 & 3u), isRY, R8);
+            if (hasAlu) x.mov64(dstB ? R13 : R12, RBP);
+            if (isRd) wrXY2(uint8_t(d.f1 & 3u), isRY, R8);
+            if (!isRd && isRY) emitWriteMemY(R10, R8);
+            if (!isRd && !isRY) emitWriteMemX(R10, R8, uint16_t(addr + 1u), !canBeLa[addr]);
+            const int32_t sideIdx = (isRY ? 0 : 2) + int32_t((d.f1 >> 3) & 1u);
+            x.store32(RBX, offXy + sideIdx * 4, R9);
+            emitDoCheckIfLa(addr);
+            ++addr;
+            continue;
+        }
+        if (k == OP_MOVE_REG) {
+            bool dstB = false;
+            const bool hasAlu = emitAlu(d, dstB);
+            emitRdReg5(d.f0, R8);
+            if (hasAlu) x.mov64(dstB ? R13 : R12, RBP);
+            emitWrReg5(d.f1, R8);
+            emitDoCheckIfLa(addr);
+            ++addr;
+            continue;
+        }
+        if (k == OP_MOVE_IMM8) {
+            bool dstB = false;
+            const bool hasAlu = emitAlu(d, dstB);
+            if (hasAlu) x.mov64(dstB ? R13 : R12, RBP);
+            const bool isFrac = (d.f0 >= 0x04u && d.f0 <= 0x07u) || d.f0 == 0x0Eu || d.f0 == 0x0Fu;
+            const uint32_t imm = isFrac ? (uint32_t(d.f1) << 16) : uint32_t(d.f1);
+            x.movImm32(R8, imm);
+            emitWrReg5(d.f0, R8);
+            emitDoCheckIfLa(addr);
+            ++addr;
+            continue;
+        }
+        if (k == OP_R_UPDATE) {
+            bool dstB = false;
+            const bool hasAlu = emitAlu(d, dstB);
+            emitEa(d.f0, R10);
+            if (hasAlu) x.mov64(dstB ? R13 : R12, RBP);
+            emitDoCheckIfLa(addr);
+            ++addr;
+            continue;
+        }
+        if (k == OP_TCC) {
+            const Cc trueCc = emitTestCond(d.f0);
+            const size_t jSkip = x.jcc8(Cc(uint8_t(trueCc) ^ 1u));
+            const bool dstB = (d.f1 & 0x08u) != 0u;
+            const uint8_t jjj = uint8_t(d.f1 & 7u);
+            if (jjj == 0u) x.mov64(dstB ? R13 : R12, dstB ? R12 : R13);
+            if (jjj >= 4u) {
+                static constexpr int kTccXy[4] = { 0, 2, 1, 3 };
+                x.load32(RAX, RBX, offXy + kTccXy[jjj - 4u] * 4);
+                x.shl64(RAX, 40);
+                x.sar64(RAX, 16);
+                x.mov64(dstB ? R13 : R12, RAX);
+            }
+            if (d.f1 & 0x10u) {
+                x.load16z(RAX, RBX, offR + int32_t(d.f2 & 7u) * 2);
+                x.store16(RBX, offR + int32_t(d.f2 >> 3) * 2, RAX);
+            }
+            x.patchRel8(jSkip, x.pos);
+            emitDoCheckIfLa(addr);
+            ++addr;
+            continue;
+        }
+        if (k == OP_JMP_IMM12 && !canBeLa[addr]) {
+            const uint16_t tgt = uint16_t(d.f1) | (uint16_t(d.f2) << 8);
+            if (tgt < 512u) slotFixups.push_back({ x.jmp32(), tgt });
+            if (tgt >= 512u) {
+                x.storeImm16(RBX, offPc, tgt);
+                exitFlushFixups.push_back({ x.jmp32() });
+            }
+            ++addr;
+            continue;
+        }
+        if (k == OP_JCC_IMM12 && !canBeLa[addr]) {
+            const uint16_t tgt = uint16_t(d.f1) | (uint16_t(d.f2) << 8);
+            const Cc trueCc = emitTestCond(d.f0);
+            if (tgt < 512u) slotFixups.push_back({ x.jcc32(trueCc), tgt });
+            if (tgt >= 512u) {
+                const size_t jNo = x.jcc8(Cc(uint8_t(trueCc) ^ 1u));
+                x.storeImm16(RBX, offPc, tgt);
+                exitFlushFixups.push_back({ x.jmp32() });
+                x.patchRel8(jNo, x.pos);
+            }
+            ++addr;
+            continue;
+        }
+        if (k == OP_JSR_IMM12 && !canBeLa[addr]) {
+            const uint16_t tgt = uint16_t(d.f1) | (uint16_t(d.f2) << 8);
+            x.load8z(RAX, RBX, offSp);
+            x.inc32(RAX);
+            x.and32Imm(RAX, 0x0Fu);
+            x.store8(RBX, offSp, RAX);
+            x.movImm32(RCX, uint32_t(addr + 1u));
+            x.storeIdx16(RBX, RAX, 1, RCX, offSsh);
+            x.storeIdx16(RBX, RAX, 1, R14, offSsl);
+            if (tgt < 512u) slotFixups.push_back({ x.jmp32(), tgt });
+            if (tgt >= 512u) {
+                x.storeImm16(RBX, offPc, tgt);
+                exitFlushFixups.push_back({ x.jmp32() });
+            }
+            ++addr;
+            continue;
+        }
+        if (k == OP_RTS && !canBeLa[addr]) {
+            x.load8z(RAX, RBX, offSp);
+            x.loadIdx16z(RCX, RBX, RAX, 1, offSsh);
+            x.dec32(RAX);
+            x.and32Imm(RAX, 0x0Fu);
+            x.store8(RBX, offSp, RAX);
+            x.store16(RBX, offPc, RCX);
+            x.cmp32Imm(RCX, 512u);
+            exitFlushFixups.push_back({ x.jcc32(CC_AE) });
+            x.jmpMemIdx64(RBX, RCX, offJitSlots);
+            ++addr;
+            continue;
+        }
+        if (k == OP_MOVEP_SSI_RX) {
+            x.storeImm8(RBX, offSsiRxFull, 0);
+            x.load32(R8, RBX, offSsiRxData);
+            x.and32Imm(R8, 0x00FFFFFFu);
+            emitWrReg5(d.f0, R8);
+            emitDoCheckIfLa(addr);
+            ++addr;
+            continue;
+        }
+        if (k == OP_MOVEP_SSI_TX && !canBeLa[addr]) {
+            emitLimAcc(d.f0 ? R13 : R12, RAX);
+            x.shl32(RAX, 8);
+            x.sar32(RAX, 8);
+            x.store32(RBX, offSsiTxData, RAX);
+            x.storeImm8(RBX, offSsiTxEmpty, 0);
+            x.storeImm8(RBX, offSsiTxWritten, 0);
+            x.storeImm16(RBX, offPc, uint16_t(addr + 1u));
+            x.load64(RCX, RSP, 40);
+            x.store32(RCX, 0, RAX);
+            x.store64(RBX, offA, R12);
+            x.store64(RBX, offB, R13);
+            x.store16(RBX, offSr, R14);
+            x.load32(RAX, RSP, 32);
+            x.sub32(RAX, R15);
+            x.or32Imm(RAX, 0x40000000u);
+            x.add64Imm8(RSP, 56);
+            x.pop(R15); x.pop(R14); x.pop(R13); x.pop(R12);
+            x.pop(RSI); x.pop(RDI); x.pop(RBP); x.pop(RBX);
+            x.ret();
+            ++addr;
+            continue;
+        }
+        if (k == OP_JBIT_SSI_SR && !canBeLa[addr] && addr + 1u < 512u) {
+            const uint16_t tgt = uint16_t(pPtr_[addr + 1u] & 0xFFFFu);
+            x.cmp8MemImm(RBX, d.f0 ? offSsiRxFull : offSsiTxEmpty, 0u);
+            const Cc takeCc = (d.f1 != 0u) ? CC_NE : CC_E;
+            if (tgt < 512u) slotFixups.push_back({ x.jcc32(takeCc), tgt });
+            if (tgt >= 512u) {
+                const size_t jNo = x.jcc8(Cc(uint8_t(takeCc) ^ 1u));
+                x.storeImm16(RBX, offPc, tgt);
+                exitFlushFixups.push_back({ x.jmp32() });
+                x.patchRel8(jNo, x.pos);
+            }
+            if (addr + 2u < 512u) slotFixups.push_back({ x.jmp32(), uint16_t(addr + 2u) });
+            if (addr + 2u >= 512u) {
+                x.storeImm16(RBX, offPc, uint16_t(addr + 2u));
+                exitFlushFixups.push_back({ x.jmp32() });
+            }
+            ++addr;
+            continue;
+        }
+        if (k == OP_DO_IMM && !canBeLa[addr] && addr + 1u < 512u) {
+            const uint16_t endAddr = uint16_t(pPtr_[addr + 1u] & 0xFFFFu);
+            const uint16_t cnt = uint16_t(d.f1) | (uint16_t(d.f2) << 8);
+            x.load8z(RAX, RBX, offSp);
+            x.inc32(RAX);
+            x.and32Imm(RAX, 0x0Fu);
+            x.load16z(RCX, RBX, offLa);
+            x.load16z(RDX, RBX, offLc);
+            x.storeIdx16(RBX, RAX, 1, RCX, offSsh);
+            x.storeIdx16(RBX, RAX, 1, RDX, offSsl);
+            x.storeImm16(RBX, offLa, endAddr);
+            x.storeImm16(RBX, offLc, cnt);
+            x.inc32(RAX);
+            x.and32Imm(RAX, 0x0Fu);
+            x.store8(RBX, offSp, RAX);
+            x.movImm32(RCX, uint32_t(addr + 2u));
+            x.storeIdx16(RBX, RAX, 1, RCX, offSsh);
+            x.storeIdx16(RBX, RAX, 1, R14, offSsl);
+            x.or32Imm(R14, SR_LF);
+            if (addr + 2u < 512u) slotFixups.push_back({ x.jmp32(), uint16_t(addr + 2u) });
+            if (addr + 2u >= 512u) {
+                x.storeImm16(RBX, offPc, uint16_t(addr + 2u));
+                exitFlushFixups.push_back({ x.jmp32() });
+            }
+            ++addr;
+            continue;
+        }
+        if (k == OP_MOVEC_IMM && d.f0 <= 0x27u) {
+            const uint8_t r = uint8_t(d.f0 & 7u);
+            const uint16_t val = d.f1;
+            x.storeImm16(RBX, offOf(&m_[r]), val);
+            if (val >= 1u && val <= 0x7FFFu) {
+                const int32_t modSize = int32_t(val) + 1;
+                uint32_t p2 = 1u;
+                while (p2 < uint32_t(modSize)) p2 <<= 1;
+                x.storeImm16(RBX, offMMask + int32_t(r) * 2, uint16_t(~(p2 - 1u)));
+                x.storeImm32(RBX, offMSize + int32_t(r) * 4, uint32_t(modSize));
+                x.and8MemImm(RBX, offOf(&linearMask_), uint8_t(~(1u << r)));
+            }
+            if (val == 0u || val > 0x7FFFu) {
+                x.storeImm16(RBX, offMMask + int32_t(r) * 2, 0u);
+                x.storeImm32(RBX, offMSize + int32_t(r) * 4, 65536u);
+                x.or8MemImm(RBX, offOf(&linearMask_), uint8_t(1u << r));
+            }
+            emitDoCheckIfLa(addr);
+            ++addr;
+            continue;
+        }
+        if (k == OP_MOVEC_AA_M) {
+            const Reg memBase = (d.f2 & 2u) ? RSI : RDI;
+            if ((d.f2 & 1u) == 0u) {
+                x.load16z(RAX, RBX, offOf(&m_[d.f0]));
+                x.store32(memBase, int32_t(d.f1) * 4, RAX);
+            }
+            if ((d.f2 & 1u) != 0u) {
+                x.load32(RAX, memBase, int32_t(d.f1) * 4);
+#if defined(_WIN32)
+                x.mov64(RCX, RBX);
+                x.movImm32(RDX, d.f0);
+                x.mov32(R8, RAX);
+#else
+                x.mov64(RDI, RBX);
+                x.movImm32(RSI, d.f0);
+                x.mov32(RDX, RAX);
+#endif
+                x.movImm64(RAX, reinterpret_cast<uint64_t>(&Dsp56002::jitSetM));
+                x.callReg(RAX);
+#if !defined(_WIN32)
+                x.load64(RDI, RBX, offXPtr);
+                x.load64(RSI, RBX, offYPtr);
+#endif
+            }
+            emitDoCheckIfLa(addr);
+            ++addr;
+            continue;
+        }
+        if (k == OP_REP_IMM && !canBeLa[addr] && addr + 2u < 512u && !canBeLa[addr + 1u]
+            && (pPtr_[addr + 1u] & 0xFFFFC0u) == 0x018040u) {
+            const uint16_t cnt = uint16_t(d.f1) | (uint16_t(d.f2) << 8);
+            const uint32_t iters = (cnt == 0u) ? 65536u : uint32_t(cnt);
+            const uint32_t nextOp = pPtr_[addr + 1u] & 0xFFFFFFu;
+            const uint8_t dj = uint8_t((nextOp >> 4) & 3u);
+            const int32_t xyIdx = int32_t(((dj & 1u) << 1) | (dj >> 1));
+            const Reg acc = (nextOp & 0x08u) ? R13 : R12;
+            x.load32(RCX, RBX, offXy + xyIdx * 4);
+            x.shl64(RCX, 40);
+            x.sar64(RCX, 16);
+            x.mov32(RDX, R14);
+            x.and32Imm(RDX, 1u);
+            x.movImm32(R8, iters);
+            const size_t loopTop = x.pos;
+            x.mov64(RAX, acc);
+            x.xor64(RAX, RCX);
+            x.add64(acc, acc);
+            x.or64(acc, RDX);
+            x.shl64(acc, 8);
+            x.sar64(acc, 8);
+            x.test64(RAX, RAX);
+            const size_t jDiff = x.jcc8(CC_S);
+            x.sub64(acc, RCX);
+            const size_t jJoined = x.jmp8();
+            x.patchRel8(jDiff, x.pos);
+            x.add64(acc, RCX);
+            x.patchRel8(jJoined, x.pos);
+            x.shl64(acc, 8);
+            x.sar64(acc, 8);
+            x.setcc(CC_NS, RDX);
+            x.dec32(R8);
+            const size_t jMore = x.jcc8(CC_NE);
+            x.patchRel8(jMore, loopTop);
+            x.and32Imm(R14, uint32_t(~SR_C) & 0xFFFFu);
+            x.or32(R14, RDX);
+            x.sub32Imm(R15, iters);
+            slotFixups.push_back({ x.jmp32(), uint16_t(addr + 2u) });
+            ++addr;
+            continue;
+        }
+        if (k == OP_BTST_AA) {
+            const Reg memBase = d.f2 ? RSI : RDI;
+            const uint32_t mask = 1u << d.f1;
+            x.load32(RCX, memBase, int32_t(d.f0) * 4);
+            x.and32Imm(R14, uint32_t(~SR_C) & 0xFFFFu);
+            x.mov32(RAX, R14);
+            x.or32Imm(RAX, SR_C);
+            x.test32Imm(RCX, mask);
+            x.cmov32(CC_NE, R14, RAX);
+            if (d.f3 != 3u) {
+                if (d.f3 == 0u) x.and32Imm(RCX, (~mask) & 0x00FFFFFFu);
+                if (d.f3 == 1u) x.or32Imm(RCX, mask & 0x00FFFFFFu);
+                if (d.f3 == 2u) x.xor32Imm(RCX, mask & 0x00FFFFFFu);
+                x.store32(memBase, int32_t(d.f0) * 4, RCX);
+            }
+            emitDoCheckIfLa(addr);
+            ++addr;
+            continue;
+        }
+        if (k == OP_JBIT_REG && !canBeLa[addr] && addr + 1u < 512u) {
+            const uint16_t tgt = uint16_t(pPtr_[addr + 1u] & 0xFFFFu);
+            emitRdReg5(d.f0, R8);
+            x.test32Imm(R8, 1u << d.f1);
+            const Cc takeCc = (d.f2 != 0u) ? CC_NE : CC_E;
+            if (tgt < 512u) slotFixups.push_back({ x.jcc32(takeCc), tgt });
+            if (tgt >= 512u) {
+                const size_t jNo = x.jcc8(Cc(uint8_t(takeCc) ^ 1u));
+                x.storeImm16(RBX, offPc, tgt);
+                exitFlushFixups.push_back({ x.jmp32() });
+                x.patchRel8(jNo, x.pos);
+            }
+            if (addr + 2u < 512u) slotFixups.push_back({ x.jmp32(), uint16_t(addr + 2u) });
+            if (addr + 2u >= 512u) {
+                x.storeImm16(RBX, offPc, uint16_t(addr + 2u));
+                exitFlushFixups.push_back({ x.jmp32() });
+            }
+            ++addr;
+            continue;
+        }
+        if (k == OP_ANDI_ORI && d.f0 != 0u) {
+            if (d.f2 == 0u && d.f0 == 1u) x.and32Imm(R14, 0xFF00u | uint32_t(d.f1));
+            if (d.f2 == 0u && d.f0 == 2u) x.and8MemImm(RBX, offOmr, d.f1);
+            if (d.f2 != 0u && d.f0 == 1u) x.or32Imm(R14, uint32_t(d.f1));
+            if (d.f2 != 0u && d.f0 == 2u) x.or8MemImm(RBX, offOmr, d.f1);
+            emitDoCheckIfLa(addr);
+            ++addr;
+            continue;
+        }
+
+        emitColdSlot(addr);
+        ++addr;
+    }
+
+    // Fallthrough past slot 511 -> PC = 512
+    x.storeImm16(RBX, offPc, 512u);
+    exitFlushFixups.push_back({ x.jmp32() });
+
+    // Cold step-limit exit stubs (keep hot L1 I-cache completely free of exit stores)
+    size_t si = 0;
+    while (si < stepExitStubs.size()) {
+        x.patchRel32(stepExitStubs[si].jlePatch, x.pos);
+        x.storeImm16(RBX, offPc, stepExitStubs[si].slotPc);
+        exitFlushFixups.push_back({ x.jmp32() });
+        ++si;
+    }
+
+    // Cold peripheral X-memory read stubs
+    size_t pri = 0;
+    while (pri < periphRdStubs.size()) {
+        const auto& st = periphRdStubs[pri];
+        x.patchRel32(st.jaePatch, x.pos);
+        x.push(R8); x.push(R9); x.push(R10); x.push(R11);
+        x.sub64Imm8(RSP, 32);
+#if defined(_WIN32)
+        x.mov64(RCX, RBX);
+        x.mov32(RDX, st.addrReg);
+#else
+        x.mov64(RDI, RBX);
+        x.mov32(RSI, st.addrReg);
+#endif
+        x.movImm64(RAX, reinterpret_cast<uint64_t>(&Dsp56002::jitReadPeriphX));
+        x.callReg(RAX);
+        x.add64Imm8(RSP, 32);
+        x.pop(R11); x.pop(R10); x.pop(R9); x.pop(R8);
+#if !defined(_WIN32)
+        x.load64(RDI, RBX, offXPtr);
+        x.load64(RSI, RBX, offYPtr);
+#endif
+        x.mov32(st.dstReg, RAX);
+        const size_t jBack = x.jmp32();
+        x.patchRel32(jBack, st.resumePos);
+        ++pri;
+    }
+
+    // Cold peripheral X-memory write stubs
+    size_t pwi = 0;
+    while (pwi < periphWrStubs.size()) {
+        const auto& st = periphWrStubs[pwi];
+        x.patchRel32(st.jaePatch, x.pos);
+        x.push(R8); x.push(R9); x.push(R10); x.push(R11);
+        x.sub64Imm8(RSP, 32);
+#if defined(_WIN32)
+        if (st.valReg != R8) x.mov32(R8, st.valReg);
+        x.mov32(RDX, st.addrReg);
+        x.mov64(RCX, RBX);
+#else
+        x.mov32(RDX, st.valReg);
+        x.mov32(RSI, st.addrReg);
+        x.mov64(RDI, RBX);
+#endif
+        x.movImm64(RAX, reinterpret_cast<uint64_t>(&Dsp56002::jitWritePeriphX));
+        x.callReg(RAX);
+        x.add64Imm8(RSP, 32);
+        x.pop(R11); x.pop(R10); x.pop(R9); x.pop(R8);
+#if !defined(_WIN32)
+        x.load64(RDI, RBX, offXPtr);
+        x.load64(RSI, RBX, offYPtr);
+#endif
+        if (st.checkSsi) {
+            x.cmp8MemImm(RBX, offSsiTxWritten, 0u);
+            const size_t jNoSsi = x.jcc8(CC_E);
+            x.storeImm16(RBX, offPc, st.nextPc);
+            coldSsiFixups.push_back({ x.jmp32() });
+            x.patchRel8(jNoSsi, x.pos);
+        }
+        const size_t jBack = x.jmp32();
+        x.patchRel32(jBack, st.resumePos);
+        ++pwi;
+    }
+
+    if (x.overflow) {
+#if !defined(_WIN32)
+#if defined(__APPLE__)
+        if (jitIsMapJit_) pthread_jit_write_protect_np(1);
+#endif
+        if (!jitIsMapJit_) mprotect(jitBuf_, kJitCap, PROT_READ | PROT_EXEC);
+#endif
+        jitFn_ = nullptr;
+        return;
+    }
+
+    size_t fi = 0;
+    while (fi < slotFixups.size()) {
+        const size_t tgtOff = size_t(static_cast<uint8_t*>(jitSlots_[slotFixups[fi].targetSlot]) - x.buf);
+        x.patchRel32(slotFixups[fi].patchPos, tgtOff);
+        ++fi;
+    }
+    size_t ei = 0;
+    while (ei < exitFlushFixups.size()) {
+        x.patchRel32(exitFlushFixups[ei].patchPos, posExitFlush);
+        ++ei;
+    }
+    size_t ci = 0;
+    while (ci < coldSsiFixups.size()) {
+        x.patchRel32(coldSsiFixups[ci].patchPos, posColdSsiExit);
+        ++ci;
+    }
+    size_t di = 0;
+    while (di < dispatchPcFixups.size()) {
+        x.patchRel32(dispatchPcFixups[di].patchPos, posDispatchPc);
+        ++di;
+    }
+
+#if defined(_WIN32)
+    FlushInstructionCache(GetCurrentProcess(), jitBuf_, x.pos);
+#else
+#if defined(__APPLE__)
+    if (jitIsMapJit_) {
+        pthread_jit_write_protect_np(1);
+        sys_icache_invalidate(jitBuf_, x.pos);
+    }
+#endif
+    if (!jitIsMapJit_ && mprotect(jitBuf_, kJitCap, PROT_READ | PROT_EXEC) != 0) {
+        jitFn_ = nullptr;
+        return;
+    }
+#endif
+    jitFn_ = reinterpret_cast<int (*)(Dsp56002*, int, int32_t*)>(jitBuf_);
+#endif
+}
+
 bool Dsp56002::runUntilSsiTx(int maxSteps, int32_t& outSample24) {
     if (!running_) {
         outSample24 = 0;
@@ -2098,52 +3847,151 @@ bool Dsp56002::runUntilSsiTx(int maxSteps, int32_t& outSample24) {
         &&L_OP_DO_IMM,
         &&L_OP_REP_IMM,
         &&L_OP_MOVEC_IMM,
+        &&L_OP_MOVEC_AA_M,
         &&L_OP_ANDI_ORI,
         &&L_OP_BTST_AA,
         &&L_OP_JBIT_REG
     };
     static_assert(sizeof(kDispatch) / sizeof(kDispatch[0]) == OP_COUNT, "kDispatch must match OpKind");
     auto bindHandlers = [&]() __attribute__((noinline, cold)) {
-        auto aluCcrClass = [](uint8_t b) -> int {
-            if (b == 0) return 0;
-            if (b & 0x80u) return 1; // MPY/MPYR/MAC/MACR -> N/Z/E/U/V
-            if (b & 0x40u) {
-                uint8_t op = b & 7u;
-                return (op == 0 || op == 4 || op == 5 || op == 7) ? 2 : 0; // ADD/SUB/CMP/CMPM J,D -> +C
+        constexpr uint8_t kLiveC   = 0x01u;
+        constexpr uint8_t kLiveNzv = 0x02u;
+        constexpr uint8_t kLiveUe  = 0x04u;
+        constexpr uint8_t kLiveAll = kLiveC | kLiveNzv | kLiveUe;
+        static constexpr uint8_t kCondLive[8] = {
+            kLiveC, kLiveNzv, kLiveNzv, kLiveNzv,
+            uint8_t(kLiveNzv | kLiveUe), kLiveUe, 0u, kLiveNzv
+        };
+
+        bool canBeLa[512]{};
+        bool skipExt[512]{};
+        int scan = 0;
+        while (scan < 511) {
+            const uint32_t raw = p[scan] & 0xFFFFFFu;
+            if ((raw & 0xFF0000u) == 0x060000u
+                && (raw & 0xFF00F0u) != 0x0600A0u
+                && (raw & 0xFFC0FFu) != 0x06C020u
+                && (raw & 0xFE00E0u) != 0x060020u) {
+                const uint16_t endAddr = uint16_t(p[scan + 1] & 0xFFFFu);
+                if (endAddr < 512u) canBeLa[endAddr] = true;
             }
-            uint8_t op = b & 0x37u;
-            if (op == 0x03 || op == 0x11 || op == 0x13 || op == 0x26) return 1; // TST/RND/CLR/ABS -> N/Z/E/U/V
-            if (op == 0x02 || op == 0x05 || op == 0x06 || op == 0x07 || op == 0x10 || op == 0x12
-                || op == 0x14 || op == 0x16 || op == 0x20 || op == 0x22 || op == 0x24
-                || op == 0x30 || op == 0x32 || op == 0x34 || op == 0x36) return 2; // +C
-            return 0;
-        };
-        auto isSimplePar = [](OpKind k) -> bool {
-            return k >= OP_ALU_ONLY && k <= OP_R_UPDATE;
-        };
-        for (int i = 0; i < 512; ++i) {
-            dec_[i].handler = kDispatch[dec_[i].kind];
-            dec_[i].needCcr = 1;
+            const OpKind k = dec_[scan].kind;
+            if (k == OP_SXY_EXT || k == OP_JBIT_SSI_SR || k == OP_DO_IMM || k == OP_JBIT_REG) {
+                skipExt[scan + 1] = true;
+            }
+            ++scan;
         }
-        for (int i = 0; i < 511; ++i) {
-            if (!isSimplePar(dec_[i].kind) || !isSimplePar(dec_[i + 1].kind)) continue;
-            int myC = aluCcrClass(dec_[i].alu);
-            if (myC > 0 && aluCcrClass(dec_[i + 1].alu) >= myC)
-                dec_[i].needCcr = 0;
+        if ((sr_ & SR_LF) != 0u && la_ < 512u) canBeLa[la_] = true;
+
+        int initSlot = 0;
+        while (initSlot < 512) {
+            dec_[initSlot].handler = kDispatch[dec_[initSlot].kind];
+            dec_[initSlot].needCcr = 3u;
+            ++initSlot;
         }
+
+        uint8_t live = kLiveAll;
+        int i = 512;
+        while (i > 0) {
+            --i;
+            if (skipExt[i]) {
+                live = kLiveAll;
+                continue;
+            }
+            if (canBeLa[i]) live = kLiveAll;
+            const OpKind k = dec_[i].kind;
+            if (k == OP_BTST_AA) {
+                live = uint8_t(live & ~kLiveC);
+                continue;
+            }
+            if (k == OP_MOVEC_AA_M || (k == OP_MOVEC_IMM && dec_[i].f0 <= 0x27u)) continue;
+            if (k == OP_TCC) {
+                live = uint8_t(live | kCondLive[dec_[i].f0 & 7u]);
+                continue;
+            }
+            const bool isParallel = (k == OP_NOP) || (k >= OP_ALU_ONLY && k <= OP_SXY_EXT);
+            if (!isParallel) {
+                live = kLiveAll;
+                continue;
+            }
+            const uint8_t b = dec_[i].alu;
+            if (b == 0u) continue;
+            const uint8_t needBasic = uint8_t(((live & kLiveNzv) ? 1u : 0u) | ((live & kLiveUe) ? 2u : 0u));
+            const uint8_t needFull = uint8_t(((live & (kLiveC | kLiveNzv)) ? 1u : 0u) | ((live & kLiveUe) ? 2u : 0u));
+            if (b & 0x80u) {
+                dec_[i].needCcr = needBasic;
+                live = uint8_t(live & ~(kLiveNzv | kLiveUe));
+                continue;
+            }
+            if (b & 0x40u) {
+                const uint8_t op3 = uint8_t(b & 7u);
+                if (op3 == 1u) continue;
+                if (op3 == 0u || op3 == 4u || op3 == 5u || op3 == 7u) {
+                    dec_[i].needCcr = needFull;
+                    live = 0u;
+                    continue;
+                }
+                live = kLiveAll;
+                continue;
+            }
+            const uint8_t op6 = uint8_t(b & 0x37u);
+            if (op6 == 0x01u) continue;
+            if (op6 == 0x03u || op6 == 0x11u || op6 == 0x13u || op6 == 0x26u) {
+                dec_[i].needCcr = needBasic;
+                live = uint8_t(live & ~(kLiveNzv | kLiveUe));
+                continue;
+            }
+            if (op6 == 0x02u || op6 == 0x05u || op6 == 0x06u || op6 == 0x07u
+                || op6 == 0x10u || op6 == 0x12u || op6 == 0x14u || op6 == 0x16u
+                || op6 == 0x20u || op6 == 0x22u || op6 == 0x24u
+                || op6 == 0x30u || op6 == 0x32u || op6 == 0x34u || op6 == 0x36u) {
+                dec_[i].needCcr = needFull;
+                live = 0u;
+                continue;
+            }
+            if (op6 == 0x21u || op6 == 0x25u || op6 == 0x31u || op6 == 0x35u) {
+                dec_[i].needCcr = needFull;
+                live = kLiveC;
+                continue;
+            }
+            live = kLiveAll;
+        }
+        compileJit(canBeLa);
         handlersBound_ = true;
     };
     if (NL1_UNLIKELY(!handlersBound_)) bindHandlers();
 
+    const bool forceCcr = NL1_UNLIKELY(maxSteps < 32);
+#if defined(NL1_DSP_JIT_X64)
+    while (jitFn_ != nullptr && !forceCcr && !repActive_ && pc_ < 512u && steps < maxSteps) {
+        if (NL1_UNLIKELY((sr_ & SR_LF) != 0u && la_ < 512u && !jitLa_[la_])) {
+            bindHandlers();
+            if (jitFn_ == nullptr) break;
+        }
+        const int jr = jitFn_(this, maxSteps - steps, &outSample24);
+        steps += (jr & 0x3FFFFFFF);
+        if ((jr & 0x40000000) != 0) {
+            totalInstructions_ += uint64_t(steps);
+            return true;
+        }
+        if (steps >= maxSteps) {
+            totalInstructions_ += uint64_t(steps);
+            outSample24 = 0;
+            return false;
+        }
+        if (NL1_UNLIKELY(!handlersBound_)) bindHandlers();
+    }
+#endif
     const DecodedOp* __restrict const decBase = dec_;
     uint16_t* __restrict const rP = r_;
     uint16_t* __restrict const nP = n_;
+    const uint16_t* __restrict const mMaskP = mMask_;
+    const int32_t* __restrict const mSizeP = mSize_;
     uint32_t* __restrict const xyP = xy_;
     uint32_t rPc = pc_;
     int64_t rA = a_;
     int64_t rB = b_;
     uint16_t rSr = sr_;
-    uint8_t linMask = linearMask_;
     uint32_t laStop = (rSr & SR_LF) ? uint32_t(la_) : 0x10000u;
     uint32_t segStartPc = rPc;
     uint32_t stopPc = rPc;
@@ -2154,7 +4002,6 @@ bool Dsp56002::runUntilSsiTx(int maxSteps, int32_t& outSample24) {
     };
     auto reloadRegs = [&]() __attribute__((always_inline)) {
         rPc = pc_; rA = a_; rB = b_; rSr = sr_;
-        linMask = linearMask_;
     };
 
     auto syncSeg = [&]() __attribute__((always_inline)) {
@@ -2228,29 +4075,76 @@ bool Dsp56002::runUntilSsiTx(int maxSteps, int32_t& outSample24) {
         const uint8_t r = uint8_t(mmrrr & 7u);
         const uint16_t addr = rP[r];
         if (mode == 4u) return addr;
-        if (NL1_LIKELY((linMask & (1u << r)) != 0)) {
-            if (mode == 3u) { rP[r] = uint16_t(addr + 1u); return addr; }
-            if (mode == 1u) { rP[r] = uint16_t(addr + nP[r]); return addr; }
-            if (mode == 2u) { rP[r] = uint16_t(addr - 1u); return addr; }
-            if (mode == 0u) { rP[r] = uint16_t(addr - nP[r]); return addr; }
-            if (mode == 5u) return uint16_t(addr + nP[r]);
-            if (mode == 7u) { const uint16_t na = uint16_t(addr - 1u); rP[r] = na; return na; }
+        const uint16_t base = uint16_t(addr & mMaskP[r]);
+        const int32_t modSize = mSizeP[r];
+        int32_t off = int32_t(addr - base);
+        if (mode == 3u) {
+            off += 1;
+            if (off >= modSize) off -= modSize;
+            rP[r] = uint16_t(base + off);
+            return addr;
         }
-        bool usedExt = false; uint32_t immVal = 0;
-        return evalEA(mmrrr, usedExt, immVal);
+        if (mode == 2u) {
+            off -= 1;
+            if (off < 0) off += modSize;
+            if (NL1_UNLIKELY(off >= modSize)) off -= modSize;
+            rP[r] = uint16_t(base + off);
+            return addr;
+        }
+        if (mode == 7u) {
+            off -= 1;
+            if (off < 0) off += modSize;
+            if (NL1_UNLIKELY(off >= modSize)) off -= modSize;
+            const uint16_t na = uint16_t(base + off);
+            rP[r] = na;
+            return na;
+        }
+        const int32_t delta = (mode == 0u) ? -int32_t(int16_t(nP[r])) : int32_t(int16_t(nP[r]));
+        off += delta;
+        if (off >= modSize) {
+            off -= modSize;
+            if (NL1_UNLIKELY(off >= modSize)) off %= modSize;
+        }
+        if (off < 0) {
+            off += modSize;
+            if (NL1_UNLIKELY(off < 0)) off = ((off % modSize) + modSize) % modSize;
+        }
+        const uint16_t res = uint16_t(base + off);
+        if (mode != 5u) rP[r] = res;
+        return (mode == 5u) ? res : addr;
     };
     auto dualEaFast = [&](uint8_t mmrrr) __attribute__((always_inline)) -> uint16_t {
         const uint8_t mm = uint8_t(mmrrr >> 3);
         const uint8_t r = uint8_t(mmrrr & 7u);
         const uint16_t addr = rP[r];
         if (mm == 0u) return addr;
-        if (NL1_LIKELY((linMask & (1u << r)) != 0)) {
-            if (mm == 3u) { rP[r] = uint16_t(addr + 1u); return addr; }
-            if (mm == 2u) { rP[r] = uint16_t(addr - 1u); return addr; }
-            rP[r] = uint16_t(addr + nP[r]);
+        const uint16_t base = uint16_t(addr & mMaskP[r]);
+        const int32_t modSize = mSizeP[r];
+        int32_t off = int32_t(addr - base);
+        if (mm == 3u) {
+            off += 1;
+            if (off >= modSize) off -= modSize;
+            rP[r] = uint16_t(base + off);
             return addr;
         }
-        return evalDualEA(mm, r);
+        if (mm == 2u) {
+            off -= 1;
+            if (off < 0) off += modSize;
+            if (NL1_UNLIKELY(off >= modSize)) off -= modSize;
+            rP[r] = uint16_t(base + off);
+            return addr;
+        }
+        off += int32_t(int16_t(nP[r]));
+        if (off >= modSize) {
+            off -= modSize;
+            if (NL1_UNLIKELY(off >= modSize)) off %= modSize;
+        }
+        if (off < 0) {
+            off += modSize;
+            if (NL1_UNLIKELY(off < 0)) off = ((off % modSize) + modSize) % modSize;
+        }
+        rP[r] = uint16_t(base + off);
+        return addr;
     };
     auto rdReg5 = [&](uint8_t reg) __attribute__((always_inline)) -> uint32_t {
         if ((reg - 0x04u) < 4u) return xyP[reg - 0x04u];
@@ -2296,7 +4190,7 @@ bool Dsp56002::runUntilSsiTx(int maxSteps, int32_t& outSample24) {
         if (m & 0x80u) raw = roundConv56(raw, rSr);
         const int64_t res = sext56(raw);
         outVal = res;
-        if (d.needCcr != 0 || NL1_UNLIKELY(rPc == laStop + 1u)) {
+        if (d.needCcr != 0 || forceCcr) {
             ccrBasic(res);
             if (NL1_UNLIKELY(raw != res)) rSr |= SR_V | SR_L;
         } else if (NL1_UNLIKELY(raw != res)) {
@@ -2306,7 +4200,7 @@ bool Dsp56002::runUntilSsiTx(int maxSteps, int32_t& outSample24) {
     auto aluRun = [&](const DecodedOp& d, int64_t& outVal, bool& hasDst, bool& dstIsB) __attribute__((always_inline)) {
         const uint8_t b = d.alu;
         if (b & 0x80u) { hasDst = true; mpyRun(d, outVal, dstIsB); return; }
-        const bool doCcr = (d.needCcr != 0) || NL1_UNLIKELY(rPc == laStop + 1u);
+        const bool doCcr = (d.needCcr != 0) || forceCcr;
         dstIsB = (b & 0x08u) != 0;
         const int64_t dstAcc = dstIsB ? rB : rA;
         if (b & 0x40u) {
@@ -2986,7 +4880,6 @@ L_OP_MOVEC_IMM: {
     const DecodedOp& d = *dp;
     if (d.f0 <= 0x27u) {
         setM(uint8_t(d.f0 & 7u), d.f1);
-        linMask = linearMask_;
         NL1_NEXT();
     }
     steps += int(rPc - segStartPc);
@@ -2994,9 +4887,19 @@ L_OP_MOVEC_IMM: {
     writeReg6(d.f0, d.f1);
     reloadRegs();
     laStop = (rSr & SR_LF) ? uint32_t(la_) : 0x10000u;
+    if (d.f0 == 0x3Eu) handlersBound_ = false;
+    if (NL1_UNLIKELY(!handlersBound_)) bindHandlers();
     if (NL1_UNLIKELY(rPc - 1u == laStop)) goto L_DO_END;
     if (NL1_UNLIKELY(steps >= maxSteps)) goto L_EXIT;
     syncSeg();
+    NL1_NEXT();
+}
+
+L_OP_MOVEC_AA_M: {
+    const DecodedOp& d = *dp;
+    uint32_t& cell = (d.f2 & 2u) ? yMem[d.f1] : xMem[d.f1];
+    if ((d.f2 & 1u) == 0u) cell = m_[d.f0];
+    if ((d.f2 & 1u) != 0u) setM(d.f0, uint16_t(cell));
     NL1_NEXT();
 }
 
@@ -3030,9 +4933,17 @@ L_OP_ANDI_ORI: {
 }
 
 L_OP_BTST_AA: {
-    const uint32_t v = dp->f2 ? yMem[dp->f0] : xMem[dp->f0];
-    if (v & (1u << dp->f1)) rSr |= SR_C;
-    else rSr &= uint16_t(~SR_C);
+    uint32_t& cell = dp->f2 ? yMem[dp->f0] : xMem[dp->f0];
+    const uint32_t mask = 1u << dp->f1;
+    const uint32_t v = cell;
+    rSr = uint16_t(rSr & ~SR_C);
+    if (v & mask) rSr |= SR_C;
+    if (dp->f3 != 3u) {
+        uint32_t nv = v ^ mask;
+        if (dp->f3 == 0u) nv = v & ~mask;
+        if (dp->f3 == 1u) nv = v | mask;
+        cell = nv & 0xFFFFFFu;
+    }
     NL1_NEXT();
 }
 
