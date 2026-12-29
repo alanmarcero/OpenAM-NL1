@@ -98,4 +98,4 @@ Outputs are written under `build/OpenAMNL1_artefacts/Release/` (`VST3/OpenAM-NL1
 
 ## License
 
-Emulator and plugin source code are licensed under the [MIT License](LICENSE). Bundled presets in `presets/` are original patches authored by Alan Marcero. Bundled UI fonts (`Archivo`, `Jost`, `JetBrains Mono`, `Michroma`) are licensed under the SIL Open Font License 1.1 (see `fonts/OFL-*.txt`).
+Distributed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [LICENSE](LICENSE) and [THIRD_PARTY.md](THIRD_PARTY.md). Bundled UI fonts under `fonts/` are licensed under the SIL Open Font License 1.1 (`fonts/OFL-*.txt`).
