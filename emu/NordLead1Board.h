@@ -237,6 +237,8 @@ private:
     bool dspRunBlock_[3]{ true, true, true };
     int32_t dspIdleL_[3]{};
     int32_t dspIdleR_[3]{};
+    int32_t nativeBatchL_[4]{};
+    int32_t nativeBatchR_[4]{};
     // 12th-order Chebyshev Type II anti-aliasing reconstruction filter (native DSP rate -> host rate)
     static constexpr int kReconSections = 6;
     struct ReconSection {

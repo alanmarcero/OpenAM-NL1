@@ -63,6 +63,8 @@ public:
     // Run until either SSI TX is written or maxSteps instructions have executed.
     // Returns true if an SSI TX sample was emitted.
     bool runUntilSsiTx(int maxSteps, int32_t& outSample24);
+    bool runHalfSampleBatch(int maxHalfSteps, const int32_t* rxIn, int32_t* txOut, int numHalfSamples);
+    void setJitDonor(Dsp56002* donor) noexcept;
 
     // SSI interface (for DSP-to-DSP daisy chain and Stereo DAC)
     void setSsiRx(int32_t sample24);
@@ -82,11 +84,11 @@ public:
     uint64_t getHostCmdCount() const { return hostCmdCount_; }
 
     // Memory inspection (for tests / PCMCIA / external SRAM backing)
-    uint32_t readX(uint16_t addr) const { return xMem_[addr] & 0xFFFFFFu; }
-    uint32_t readY(uint16_t addr) const { return yMem_[addr] & 0xFFFFFFu; }
+    uint32_t readX(uint16_t addr) const { return xPtr_[addr] & 0xFFFFFFu; }
+    uint32_t readY(uint16_t addr) const { return yPtr_[addr] & 0xFFFFFFu; }
     uint32_t readP(uint16_t addr) const { return pMem_[addr] & 0xFFFFFFu; }
-    void writeX(uint16_t addr, uint32_t v) { xMem_[addr] = v & 0xFFFFFFu; }
-    void writeY(uint16_t addr, uint32_t v) { yMem_[addr] = v & 0xFFFFFFu; }
+    void writeX(uint16_t addr, uint32_t v) { xPtr_[addr] = v & 0xFFFFFFu; }
+    void writeY(uint16_t addr, uint32_t v) { yPtr_[addr] = v & 0xFFFFFFu; }
     void writeP(uint16_t addr, uint32_t v) {
         uint32_t w = v & 0xFFFFFFu;
         pMem_[addr] = w;
@@ -131,8 +133,7 @@ public:
 
 private:
     std::vector<uint32_t> pMem_;
-    std::vector<uint32_t> xMem_;
-    std::vector<uint32_t> yMem_;
+    std::vector<uint32_t> xyMem_;
     uint32_t* pPtr_ = nullptr;
     uint32_t* xPtr_ = nullptr;
     uint32_t* yPtr_ = nullptr;
@@ -196,16 +197,44 @@ private:
         uint8_t  f4 = 0;
     };
     static_assert(sizeof(DecodedOp) == 16, "DecodedOp must be 16 bytes");
+    struct JitBatchArgs {
+        const int32_t* rxIn;
+        int32_t* txOut;
+        int32_t maxSteps;
+        int32_t count;
+        int32_t done;
+        int32_t totalSteps;
+        int32_t curRemaining;
+        int32_t ssiEmitted;
+    };
     DecodedOp dec_[512]{};
     bool handlersBound_ = false;
     static constexpr std::size_t kJitCap = 262144;
     void* jitBuf_ = nullptr;
-    int (*jitFn_)(Dsp56002*, int, int32_t*) = nullptr;
+    int (*jitFn_)(Dsp56002*, JitBatchArgs*) = nullptr;
     void* jitSlots_[512]{};
     bool jitLa_[512]{};
+    uint8_t jitBlockHead_[512]{};
+    uint16_t jitStaticM_[8]{};
+    uint16_t jitStaticN_[8]{};
+    uint16_t jitStaticBase_[8]{};
+    uint8_t jitStaticMMask_ = 0u;
+    uint8_t jitStaticNMask_ = 0u;
+    uint8_t jitSafeXMask_ = 0u;
+    uint8_t jitConstBaseMask_ = 0u;
+    uint8_t jitEverMutatedM_ = 0u;
+    uint8_t jitEverMutatedN_ = 0u;
+    uint8_t jitEverUnsafeX_ = 0u;
+    uint8_t jitEverVarBase_ = 0u;
+    uint8_t jitMutCountM_[8]{};
+    uint8_t jitMutCountN_[8]{};
+    bool jitNoScaling_ = false;
     bool jitIsMapJit_ = false;
+    Dsp56002* jitDonor_ = nullptr;
+    Dsp56002* jitSharedFollower_ = nullptr;
+    void invalidateJitBindings() noexcept;
     void decodeSlot(uint16_t addr, uint32_t op);
-    void compileJit(const bool canBeLa[512]);
+    void compileJit(const bool canBeLa[512], const uint8_t curLiveIn[512]);
     void freeJit() noexcept;
     void advanceDoEnd() noexcept;
     static uint32_t jitReadPeriphX(Dsp56002* self, uint32_t addr);

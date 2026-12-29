@@ -59,8 +59,8 @@ OpenAM-NL1 embeds **Alan M Bank A** (`presets/Alan_M_NL1_Bank_A.syx`), a read-on
 | 3x DSP56002 execution (477M+ instructions) | 0 unknown opcodes, exact HI08 boot (`490 / 490 / 500` words) |
 | 24C16 I2C EEPROM auto-format | `EEPROM[0x7FD] = 0xCB`, `EEPROM[0x7FE] = 0xCA`, Slots A-D = MIDI Ch 1-4 |
 | Hardware voice detection (`$3A3E`) | 24 voices (2x 12-Voice Expansion boards) / 4 voices (Stock) |
-| 4-Voice Stock @ 48 kHz (1x DSP56002) | 9.0% single-core CPU (`11.0x` realtime), `0.12 s` fast-boot |
-| 12-Voice Expansion @ 48 kHz (3x DSP56002) | 12.2% single-core CPU (`8.2x` realtime), `0.23 s` fast-boot |
+| 4-Voice Stock @ 48 kHz (1x DSP56002) | 5.5% single-core CPU (`18.3x` realtime), `0.10 s` fast-boot |
+| 12-Voice Expansion @ 48 kHz (3x DSP56002) | 6.9% single-core CPU (`14.6x` realtime), `0.19 s` fast-boot |
 | Panel I/O coverage | All 29 buttons, 48 LEDs, 26 pots, Pitch Stick, Mod Wheel, and 49-key keybed verified |
 
 ## Building from source

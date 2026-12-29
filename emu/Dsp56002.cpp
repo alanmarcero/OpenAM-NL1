@@ -44,21 +44,50 @@
 namespace nl1 {
 
 Dsp56002::Dsp56002()
-    : pMem_(kMemSize, 0), xMem_(kMemSize, 0), yMem_(kMemSize, 0) {
+    : pMem_(kMemSize, 0), xyMem_(kMemSize * 2u, 0) {
     pPtr_ = pMem_.data();
-    xPtr_ = xMem_.data();
-    yPtr_ = yMem_.data();
+    xPtr_ = xyMem_.data();
+    yPtr_ = xyMem_.data() + kMemSize;
     reset();
 }
 
 Dsp56002::~Dsp56002() {
+    if (jitDonor_ != nullptr && jitDonor_->jitSharedFollower_ == this) {
+        jitDonor_->jitSharedFollower_ = nullptr;
+    }
+    invalidateJitBindings();
+    if (jitSharedFollower_ != nullptr) {
+        jitSharedFollower_->jitDonor_ = nullptr;
+        jitSharedFollower_ = nullptr;
+    }
     freeJit();
+}
+
+void Dsp56002::setJitDonor(Dsp56002* donor) noexcept {
+    if (jitDonor_ == donor) return;
+    if (jitDonor_ != nullptr && jitDonor_->jitSharedFollower_ == this) {
+        jitDonor_->jitSharedFollower_ = nullptr;
+    }
+    jitDonor_ = (donor != this) ? donor : nullptr;
+    if (jitDonor_ != nullptr) {
+        jitDonor_->jitSharedFollower_ = this;
+    }
+    handlersBound_ = false;
+    jitFn_ = nullptr;
+}
+
+void Dsp56002::invalidateJitBindings() noexcept {
+    handlersBound_ = false;
+    if (jitSharedFollower_ != nullptr) {
+        jitSharedFollower_->handlersBound_ = false;
+        jitSharedFollower_->jitFn_ = nullptr;
+    }
 }
 
 Dsp56002::Dsp56002(const Dsp56002& other)
     : a_(other.a_), b_(other.b_), linearMask_(other.linearMask_),
       pc_(other.pc_), sr_(other.sr_), omr_(other.omr_), la_(other.la_), lc_(other.lc_), sp_(other.sp_),
-      pMem_(other.pMem_), xMem_(other.xMem_), yMem_(other.yMem_),
+      pMem_(other.pMem_), xyMem_(other.xyMem_),
       icr_(other.icr_), cvr_(other.cvr_), ivr_(other.ivr_), txH_(other.txH_), txM_(other.txM_), txL_(other.txL_),
       hrx_(other.hrx_), htx_(other.htx_), hrdf_(other.hrdf_), htde_(other.htde_), rxdf_(other.rxdf_), txde_(other.txde_), hcr_(other.hcr_),
       bootMode_(other.bootMode_), running_(other.running_), bootAddr_(other.bootAddr_),
@@ -82,11 +111,28 @@ Dsp56002::Dsp56002(const Dsp56002& other)
     handlersBound_ = false;
     jitBuf_ = nullptr;
     jitFn_ = nullptr;
+    jitStaticMMask_ = 0u;
+    jitStaticNMask_ = 0u;
+    jitSafeXMask_ = 0u;
+    jitConstBaseMask_ = 0u;
+    jitEverMutatedM_ = 0u;
+    jitEverMutatedN_ = 0u;
+    jitEverUnsafeX_ = 0u;
+    jitEverVarBase_ = 0u;
+    jitNoScaling_ = false;
+    std::memset(jitMutCountM_, 0, sizeof(jitMutCountM_));
+    std::memset(jitMutCountN_, 0, sizeof(jitMutCountN_));
     jitIsMapJit_ = false;
+    jitDonor_ = nullptr;
+    jitSharedFollower_ = nullptr;
     std::memset(jitSlots_, 0, sizeof(jitSlots_));
+    std::memset(jitBlockHead_, 0, sizeof(jitBlockHead_));
+    std::memset(jitStaticM_, 0, sizeof(jitStaticM_));
+    std::memset(jitStaticN_, 0, sizeof(jitStaticN_));
+    std::memset(jitStaticBase_, 0, sizeof(jitStaticBase_));
     pPtr_ = pMem_.data();
-    xPtr_ = xMem_.data();
-    yPtr_ = yMem_.data();
+    xPtr_ = xyMem_.data();
+    yPtr_ = xyMem_.data() + kMemSize;
 }
 
 Dsp56002& Dsp56002::operator=(const Dsp56002& other) {
@@ -102,11 +148,25 @@ Dsp56002& Dsp56002::operator=(const Dsp56002& other) {
         std::memcpy(ssh_, other.ssh_, sizeof(ssh_));
         std::memcpy(ssl_, other.ssl_, sizeof(ssl_));
         std::memcpy(dec_, other.dec_, sizeof(dec_));
-        handlersBound_ = false;
+        invalidateJitBindings();
         freeJit();
+        jitStaticMMask_ = 0u;
+        jitStaticNMask_ = 0u;
+        jitSafeXMask_ = 0u;
+        jitConstBaseMask_ = 0u;
+        jitEverMutatedM_ = 0u;
+        jitEverMutatedN_ = 0u;
+        jitEverUnsafeX_ = 0u;
+        jitEverVarBase_ = 0u;
+        jitNoScaling_ = false;
+        std::memset(jitMutCountM_, 0, sizeof(jitMutCountM_));
+        std::memset(jitMutCountN_, 0, sizeof(jitMutCountN_));
         std::memset(jitSlots_, 0, sizeof(jitSlots_));
-        pMem_ = other.pMem_; xMem_ = other.xMem_; yMem_ = other.yMem_;
-        pPtr_ = pMem_.data(); xPtr_ = xMem_.data(); yPtr_ = yMem_.data();
+        std::memset(jitBlockHead_, 0, sizeof(jitBlockHead_));
+        std::memset(jitStaticM_, 0, sizeof(jitStaticM_));
+        std::memset(jitStaticN_, 0, sizeof(jitStaticN_));
+        pMem_ = other.pMem_; xyMem_ = other.xyMem_;
+        pPtr_ = pMem_.data(); xPtr_ = xyMem_.data(); yPtr_ = xyMem_.data() + kMemSize;
         icr_ = other.icr_; cvr_ = other.cvr_; ivr_ = other.ivr_;
         txH_ = other.txH_; txM_ = other.txM_; txL_ = other.txL_;
         hrx_ = other.hrx_; htx_ = other.htx_; hrdf_ = other.hrdf_; htde_ = other.htde_;
@@ -128,11 +188,24 @@ Dsp56002& Dsp56002::operator=(const Dsp56002& other) {
 
 void Dsp56002::reset() {
     std::fill(pMem_.begin(), pMem_.end(), 0u);
-    std::fill(xMem_.begin(), xMem_.end(), 0u);
-    std::fill(yMem_.begin(), yMem_.end(), 0u);
+    std::fill(xyMem_.begin(), xyMem_.end(), 0u);
     for (int i = 0; i < 512; ++i) dec_[i] = DecodedOp{};
-    handlersBound_ = false;
+    invalidateJitBindings();
     jitFn_ = nullptr;
+    jitStaticMMask_ = 0u;
+    jitStaticNMask_ = 0u;
+    jitSafeXMask_ = 0u;
+    jitConstBaseMask_ = 0u;
+    jitEverMutatedM_ = 0u;
+    jitEverMutatedN_ = 0u;
+    jitEverUnsafeX_ = 0u;
+    jitEverVarBase_ = 0u;
+    jitNoScaling_ = false;
+    std::memset(jitMutCountM_, 0, sizeof(jitMutCountM_));
+    std::memset(jitMutCountN_, 0, sizeof(jitMutCountN_));
+    std::memset(jitBlockHead_, 0, sizeof(jitBlockHead_));
+    std::memset(jitStaticN_, 0, sizeof(jitStaticN_));
+    std::memset(jitStaticBase_, 0, sizeof(jitStaticBase_));
 
     // Populate Motorola DSP56002 internal 256-word Sine ROM table at Y:$0100..Y:$01FF
     constexpr double kTwoPi = 6.283185307179586476925286766559;
@@ -141,7 +214,7 @@ void Dsp56002::reset() {
         int32_t v = int32_t(std::llround(s * 8388607.0));
         if (v > 0x7FFFFF) v = 0x7FFFFF;
         if (v < -0x800000) v = -0x800000;
-        yMem_[0x0100 + i] = uint32_t(v) & 0xFFFFFFu;
+        yPtr_[0x0100 + i] = uint32_t(v) & 0xFFFFFFu;
     }
 
     a_ = 0;
@@ -296,7 +369,7 @@ int32_t Dsp56002::consumeSsiTx() {
 
 void Dsp56002::decodeSlot(uint16_t addr, uint32_t op) {
     if (addr >= 512u) return;
-    handlersBound_ = false;
+    invalidateJitBindings();
     op &= 0xFFFFFFu;
     DecodedOp d{};
     if (op == 0u) {
@@ -591,6 +664,12 @@ NL1_FORCEINLINE bool Dsp56002::testCond(uint8_t cc) const {
 
 void Dsp56002::setM(uint8_t r, uint16_t val) {
     r &= 7u;
+    if ((jitStaticMMask_ & uint8_t(1u << r)) != 0u && val != jitStaticM_[r]) {
+        if (++jitMutCountM_[r] >= 4u) {
+            jitEverMutatedM_ |= uint8_t(1u << r);
+        }
+        invalidateJitBindings();
+    }
     m_[r] = val;
     if (val >= 1u && val <= 0x7FFFu) {
         int32_t modSize = int32_t(val) + 1;
@@ -737,11 +816,36 @@ inline void Dsp56002::writeReg6(uint8_t reg, uint32_t v) {
         case 0x0E: writeAccum24(a_, v); break; // A
         case 0x0F: writeAccum24(b_, v); break; // B
         case 0x10: case 0x11: case 0x12: case 0x13:
-        case 0x14: case 0x15: case 0x16: case 0x17:
-            r_[reg & 7u] = uint16_t(v & 0xFFFFu); break;
+        case 0x14: case 0x15: case 0x16: case 0x17: {
+            const uint8_t rr = uint8_t(reg & 7u);
+            const uint16_t rv = uint16_t(v & 0xFFFFu);
+            if ((jitSafeXMask_ & uint8_t(1u << rr)) != 0u && rv >= 0x8000u) {
+                jitEverUnsafeX_ |= uint8_t(1u << rr);
+                invalidateJitBindings();
+            }
+            if ((jitConstBaseMask_ & uint8_t(1u << rr)) != 0u) {
+                const uint16_t base = jitStaticBase_[rr];
+                if ((rv & mMask_[rr]) != base || uint32_t(rv - base) >= uint32_t(mSize_[rr])) {
+                    jitEverVarBase_ |= uint8_t(1u << rr);
+                    invalidateJitBindings();
+                }
+            }
+            r_[rr] = rv;
+            break;
+        }
         case 0x18: case 0x19: case 0x1A: case 0x1B:
-        case 0x1C: case 0x1D: case 0x1E: case 0x1F:
-            n_[reg & 7u] = uint16_t(v & 0xFFFFu); break;
+        case 0x1C: case 0x1D: case 0x1E: case 0x1F: {
+            const uint8_t nr = uint8_t(reg & 7u);
+            const uint16_t nv = uint16_t(v & 0xFFFFu);
+            if ((jitStaticNMask_ & uint8_t(1u << nr)) != 0u && nv != jitStaticN_[nr]) {
+                if (++jitMutCountN_[nr] >= 4u) {
+                    jitEverMutatedN_ |= uint8_t(1u << nr);
+                }
+                invalidateJitBindings();
+            }
+            n_[nr] = nv;
+            break;
+        }
         case 0x20: case 0x21: case 0x22: case 0x23:
         case 0x24: case 0x25: case 0x26: case 0x27:
             setM(uint8_t(reg & 7u), uint16_t(v & 0xFFFFu)); break;
@@ -795,7 +899,7 @@ NL1_COLD_ABI uint32_t Dsp56002::readPeriphX(uint16_t addr) {
         case 0xFFFD: return pctl_;
         case 0xFFFE: return bcr_;
         case 0xFFFF: return ipr_;
-        default: return xMem_[addr] & 0xFFFFFFu;
+        default: return xPtr_[addr] & 0xFFFFFFu;
     }
 }
 
@@ -1662,9 +1766,8 @@ inline void Dsp56002::execInstruction(uint32_t op, bool inFastInt) {
                 (void)evalEA(mmrrr, dummy, dImm);
                 uint16_t res = r_[r];
                 r_[r] = saved;
-                if (dst < 16) r_[dst & 7u] = res;
-                else if (dst < 24) r_[dst & 7u] = res;
-                else n_[dst & 7u] = res;
+                if (dst < 24u) writeReg6(uint8_t(0x10u | (dst & 7u)), res);
+                if (dst >= 24u) writeReg6(uint8_t(0x18u | (dst & 7u)), res);
                 return;
             }
             if ((op & 0xFF00E0u) == 0x0500A0u) {
@@ -2171,6 +2274,10 @@ int Dsp56002::jitExecCold(Dsp56002* self, uint32_t cur) {
 }
 
 void Dsp56002::freeJit() noexcept {
+    if (jitSharedFollower_ != nullptr) {
+        jitSharedFollower_->handlersBound_ = false;
+        jitSharedFollower_->jitFn_ = nullptr;
+    }
 #if defined(NL1_DSP_JIT_X64)
     if (jitBuf_ != nullptr) {
 #if defined(_WIN32)
@@ -2185,11 +2292,274 @@ void Dsp56002::freeJit() noexcept {
     jitIsMapJit_ = false;
 }
 
-void Dsp56002::compileJit(const bool canBeLa[512]) {
+void Dsp56002::compileJit(const bool canBeLa[512], const uint8_t curLiveIn[512]) {
 #if !defined(NL1_DSP_JIT_X64)
     (void)canBeLa;
+    (void)curLiveIn;
     jitFn_ = nullptr;
 #else
+    if (jitSharedFollower_ != nullptr) {
+        jitSharedFollower_->handlersBound_ = false;
+        jitSharedFollower_->jitFn_ = nullptr;
+    }
+    const bool noScaling = ((sr_ & (SR_S0 | SR_S1)) == 0u);
+    jitNoScaling_ = noScaling;
+    std::memcpy(jitLa_, canBeLa, sizeof(jitLa_));
+
+    bool skipExt[512]{};
+    uint16_t knownLoopStart[512];
+    int initIdx = 0;
+    while (initIdx < 512) {
+        knownLoopStart[initIdx] = 0xFFFFu;
+        ++initIdx;
+    }
+    int scanIdx = 0;
+    while (scanIdx < 511) {
+        if (!skipExt[scanIdx]) {
+            const OpKind sk = dec_[scanIdx].kind;
+            if (sk == OP_DO_IMM && scanIdx < 510) {
+                const uint16_t endA = uint16_t(pPtr_[scanIdx + 1] & 0xFFFFu);
+                if (endA < 512u) knownLoopStart[endA] = uint16_t(scanIdx + 2);
+            }
+            if (sk == OP_SXY_EXT || sk == OP_JBIT_SSI_SR || sk == OP_DO_IMM || sk == OP_JBIT_REG) {
+                skipExt[scanIdx + 1] = true;
+            }
+        }
+        ++scanIdx;
+    }
+
+    auto canJitAlu = [](uint8_t b) -> bool {
+        if (b == 0u || (b & 0x80u) != 0u) return true;
+        if (b & 0x40u) {
+            const uint8_t op3 = uint8_t(b & 7u);
+            return op3 == 0u || op3 == 1u || op3 == 4u || op3 == 5u;
+        }
+        const uint8_t op6 = uint8_t(b & 0x37u);
+        return op6 == 0x01u || op6 == 0x03u || op6 == 0x05u
+            || op6 == 0x10u || op6 == 0x13u || op6 == 0x14u
+            || op6 == 0x20u || op6 == 0x22u || op6 == 0x30u
+            || op6 == 0x32u || op6 == 0x36u;
+    };
+
+    std::memset(jitBlockHead_, 0, sizeof(jitBlockHead_));
+    jitBlockHead_[0] = 1u;
+    bool blockTerm[512]{};
+    uint8_t dynamicM = jitEverMutatedM_;
+    uint8_t dynamicN = jitEverMutatedN_;
+    int bScan = 0;
+    while (bScan < 512) {
+        if (skipExt[bScan]) {
+            blockTerm[bScan] = true;
+            ++bScan;
+            continue;
+        }
+        const DecodedOp& d = dec_[bScan];
+        const OpKind k = d.kind;
+        if (k == OP_MOVEC_AA_M && (d.f2 & 1u) != 0u) dynamicM |= uint8_t(1u << (d.f0 & 7u));
+        if (k == OP_MOVE_REG && d.f1 >= 0x18u && d.f1 <= 0x1Fu) {
+            dynamicN |= uint8_t(1u << (d.f1 & 7u));
+        }
+        const bool isRdN = (k == OP_SX_RD_NOP || k == OP_SX_RD_MPY || k == OP_SX_RD_ALU
+                         || k == OP_SY_RD_NOP || k == OP_SY_RD_MPY || k == OP_SY_RD_ALU
+                         || k == OP_MOVEP_SSI_RX);
+        if (isRdN && d.f0 >= 0x18u && d.f0 <= 0x1Fu) {
+            dynamicN |= uint8_t(1u << (d.f0 & 7u));
+        }
+        if (k == OP_SXY_EXT && (d.f1 & 1u) != 0u && d.f0 >= 0x18u && d.f0 <= 0x1Fu) {
+            const bool sameImm = ((d.f1 & 4u) != 0u) && (bScan + 1 < 512)
+                && (uint16_t(pPtr_[bScan + 1] & 0xFFFFu) == n_[d.f0 & 7u]);
+            if (!sameImm) dynamicN |= uint8_t(1u << (d.f0 & 7u));
+        }
+        bool immDeopt = false;
+        if (k == OP_MOVE_IMM8 && d.f0 >= 0x18u && d.f0 <= 0x1Fu && uint16_t(d.f1) != n_[d.f0 & 7u]) {
+            immDeopt = true;
+        }
+        if (k == OP_MOVE_IMM8 && d.f0 >= 0x10u && d.f0 <= 0x17u) {
+            const uint8_t rr = uint8_t(d.f0 & 7u);
+            const uint16_t base = uint16_t(r_[rr] & mMask_[rr]);
+            if (m_[rr] >= 1u && m_[rr] <= 0x1FFFu
+                && ((uint16_t(d.f1) & mMask_[rr]) != base || uint32_t(uint16_t(d.f1) - base) >= uint32_t(mSize_[rr]))) {
+                immDeopt = true;
+            }
+        }
+        const bool isPar = (k == OP_NOP)
+            || (k >= OP_ALU_ONLY && k <= OP_L_RD)
+            || (k >= OP_DUAL_RR_MPY && k <= OP_SXY_EXT);
+        const bool pureSingle = !canBeLa[bScan] && !immDeopt
+            && ((isPar && k != OP_SXY_EXT && canJitAlu(d.alu))
+                || k == OP_TCC
+                || k == OP_MOVEP_SSI_RX
+                || (k == OP_MOVEC_IMM && d.f0 <= 0x27u && d.f1 == m_[d.f0 & 7u])
+                || k == OP_MOVEC_AA_M
+                || k == OP_BTST_AA
+                || (k == OP_ANDI_ORI && d.f0 != 0u));
+        if (!pureSingle) {
+            blockTerm[bScan] = true;
+            if (bScan + 1 < 512) jitBlockHead_[bScan + 1] = 1u;
+            const bool twoWord = (k == OP_SXY_EXT || k == OP_JBIT_SSI_SR || k == OP_DO_IMM
+                               || k == OP_REP_IMM || k == OP_JBIT_REG);
+            if (twoWord && bScan + 2 < 512) jitBlockHead_[bScan + 2] = 1u;
+        }
+        if (knownLoopStart[bScan] < 512u) jitBlockHead_[knownLoopStart[bScan]] = 1u;
+        if (k == OP_JMP_IMM12 || k == OP_JCC_IMM12 || k == OP_JSR_IMM12) {
+            const uint16_t tgt = uint16_t(d.f1) | (uint16_t(d.f2) << 8);
+            if (tgt < 512u) jitBlockHead_[tgt] = 1u;
+        }
+        if ((k == OP_JBIT_SSI_SR || k == OP_JBIT_REG) && bScan + 1 < 512) {
+            const uint16_t tgt = uint16_t(pPtr_[bScan + 1] & 0xFFFFu);
+            if (tgt < 512u) jitBlockHead_[tgt] = 1u;
+        }
+        ++bScan;
+    }
+
+    uint8_t blockLen[512]{};
+    uint16_t blockEnd[512]{};
+    int hScan = 0;
+    while (hScan < 512) {
+        if (jitBlockHead_[hScan] != 0u) {
+            uint8_t len = 1u;
+            while (len < 64u && (hScan + int(len)) < 512 && !blockTerm[hScan + int(len) - 1]
+                   && jitBlockHead_[hScan + int(len)] == 0u) {
+                ++len;
+            }
+            if ((hScan + int(len)) < 512 && jitBlockHead_[hScan + int(len)] == 0u) {
+                jitBlockHead_[hScan + int(len)] = 1u;
+            }
+            blockLen[hScan] = len;
+            const uint16_t endSlot = uint16_t(hScan + int(len) - 1);
+            uint8_t fill = 0u;
+            while (fill < len) {
+                blockEnd[hScan + int(fill)] = endSlot;
+                ++fill;
+            }
+        }
+        ++hScan;
+    }
+
+    jitStaticMMask_ = uint8_t(~dynamicM);
+    jitStaticNMask_ = uint8_t(~dynamicN);
+    int mIdx = 0;
+    while (mIdx < 8) {
+        jitStaticM_[mIdx] = m_[mIdx];
+        jitStaticN_[mIdx] = n_[mIdx];
+        jitStaticBase_[mIdx] = uint16_t(r_[mIdx] & mMask_[mIdx]);
+        ++mIdx;
+    }
+
+    uint8_t safeX = 0u;
+    uint8_t constBase = 0u;
+    int sxIdx = 0;
+    while (sxIdx < 8) {
+        const uint8_t bit = uint8_t(1u << sxIdx);
+        if ((jitStaticMMask_ & bit) != 0u && m_[sxIdx] >= 1u && m_[sxIdx] <= 0x1FFFu) {
+            if ((jitEverUnsafeX_ & bit) == 0u && r_[sxIdx] < 0x8000u) {
+                safeX |= bit;
+            }
+            if ((jitEverVarBase_ & bit) == 0u
+                && uint32_t(r_[sxIdx] - jitStaticBase_[sxIdx]) < uint32_t(mSize_[sxIdx])) {
+                constBase |= bit;
+            }
+        }
+        ++sxIdx;
+    }
+    int propPass = 0;
+    while (propPass < 8) {
+        const uint8_t prevSafe = safeX;
+        const uint8_t prevBase = constBase;
+        int ps = 0;
+        while (ps < 512) {
+            if (!skipExt[ps]) {
+                const DecodedOp& d = dec_[ps];
+                const OpKind k = d.kind;
+                const bool isMemRd = (k == OP_SX_RD_NOP || k == OP_SX_RD_MPY || k == OP_SX_RD_ALU
+                                   || k == OP_SY_RD_NOP || k == OP_SY_RD_MPY || k == OP_SY_RD_ALU
+                                   || k == OP_MOVEP_SSI_RX);
+                if (isMemRd && d.f0 >= 0x10u && d.f0 <= 0x17u) {
+                    const uint8_t clr = uint8_t(~(1u << (d.f0 & 7u)));
+                    safeX &= clr;
+                    constBase &= clr;
+                }
+                if (k == OP_SXY_EXT && (d.f1 & 5u) == 1u && d.f0 >= 0x10u && d.f0 <= 0x17u) {
+                    const uint8_t clr = uint8_t(~(1u << (d.f0 & 7u)));
+                    safeX &= clr;
+                    constBase &= clr;
+                }
+                if (k == OP_MOVE_REG && d.f1 >= 0x10u && d.f1 <= 0x17u) {
+                    const uint8_t dstR = uint8_t(d.f1 & 7u);
+                    const bool srcIsR = (d.f0 >= 0x10u && d.f0 <= 0x17u);
+                    const uint8_t srcR = uint8_t(d.f0 & 7u);
+                    if (!srcIsR || (safeX & uint8_t(1u << srcR)) == 0u) {
+                        safeX &= uint8_t(~(1u << dstR));
+                    }
+                    if (!srcIsR || (constBase & uint8_t(1u << srcR)) == 0u
+                        || jitStaticBase_[srcR] != jitStaticBase_[dstR]
+                        || mSize_[srcR] > mSize_[dstR]) {
+                        constBase &= uint8_t(~(1u << dstR));
+                    }
+                }
+                if (k == OP_TCC && (d.f1 & 0x10u) != 0u) {
+                    const uint8_t srcR = uint8_t(d.f2 & 7u);
+                    const uint8_t dstR = uint8_t((d.f2 >> 3) & 7u);
+                    if ((safeX & uint8_t(1u << srcR)) == 0u) safeX &= uint8_t(~(1u << dstR));
+                    if ((constBase & uint8_t(1u << srcR)) == 0u
+                        || jitStaticBase_[srcR] != jitStaticBase_[dstR]
+                        || mSize_[srcR] > mSize_[dstR]) {
+                        constBase &= uint8_t(~(1u << dstR));
+                    }
+                }
+            }
+            ++ps;
+        }
+        if (safeX == prevSafe && constBase == prevBase) break;
+        ++propPass;
+    }
+    jitSafeXMask_ = safeX;
+    jitConstBaseMask_ = constBase;
+
+    if (jitDonor_ != nullptr && jitDonor_->handlersBound_ && jitDonor_->jitFn_ != nullptr
+        && (pc_ >= 512u || jitDonor_->jitBlockHead_[pc_] != 0u)
+        && jitDonor_->jitNoScaling_ == noScaling
+        && jitDonor_->jitStaticMMask_ == jitStaticMMask_
+        && jitDonor_->jitStaticNMask_ == jitStaticNMask_
+        && jitDonor_->jitSafeXMask_ == jitSafeXMask_
+        && jitDonor_->jitConstBaseMask_ == jitConstBaseMask_
+        && std::memcmp(jitDonor_->jitStaticBase_, jitStaticBase_, sizeof(jitStaticBase_)) == 0
+        && std::memcmp(jitDonor_->jitStaticM_, jitStaticM_, sizeof(jitStaticM_)) == 0
+        && std::memcmp(jitDonor_->jitStaticN_, jitStaticN_, sizeof(jitStaticN_)) == 0
+        && std::memcmp(jitDonor_->jitLa_, jitLa_, sizeof(jitLa_)) == 0
+        && std::memcmp(jitDonor_->pPtr_, pPtr_, 512 * sizeof(uint32_t)) == 0) {
+        std::memcpy(jitBlockHead_, jitDonor_->jitBlockHead_, sizeof(jitBlockHead_));
+        std::memcpy(jitSlots_, jitDonor_->jitSlots_, sizeof(jitSlots_));
+        jitFn_ = jitDonor_->jitFn_;
+        return;
+    }
+    if (pc_ < 512u && jitBlockHead_[pc_] == 0u) {
+        jitBlockHead_[pc_] = 1u;
+        std::memset(blockLen, 0, sizeof(blockLen));
+        std::memset(blockEnd, 0, sizeof(blockEnd));
+        int hs2 = 0;
+        while (hs2 < 512) {
+            if (jitBlockHead_[hs2] != 0u) {
+                uint8_t len = 1u;
+                while (len < 64u && (hs2 + int(len)) < 512 && !blockTerm[hs2 + int(len) - 1]
+                       && jitBlockHead_[hs2 + int(len)] == 0u) {
+                    ++len;
+                }
+                if ((hs2 + int(len)) < 512 && jitBlockHead_[hs2 + int(len)] == 0u) {
+                    jitBlockHead_[hs2 + int(len)] = 1u;
+                }
+                blockLen[hs2] = len;
+                const uint16_t endSlot = uint16_t(hs2 + int(len) - 1);
+                uint8_t fill = 0u;
+                while (fill < len) {
+                    blockEnd[hs2 + int(fill)] = endSlot;
+                    ++fill;
+                }
+            }
+            ++hs2;
+        }
+    }
+
     if (jitBuf_ == nullptr) {
 #if defined(_WIN32)
         jitBuf_ = VirtualAlloc(nullptr, kJitCap, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
@@ -2227,7 +2597,6 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
         return;
     }
 #endif
-    std::memcpy(jitLa_, canBeLa, sizeof(jitLa_));
 
     enum Reg : uint8_t {
         RAX = 0, RCX = 1, RDX = 2, RBX = 3, RSP = 4, RBP = 5, RSI = 6, RDI = 7,
@@ -2425,6 +2794,7 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
         void shl32(Reg d, uint8_t n) { if (d >= 8) u8(rex(false, 0, d)); u8(0xC1u); u8(modrm(3, 4, d)); u8(n); }
         void shr32(Reg d, uint8_t n) { if (d >= 8) u8(rex(false, 0, d)); u8(0xC1u); u8(modrm(3, 5, d)); u8(n); }
         void sar32(Reg d, uint8_t n) { if (d >= 8) u8(rex(false, 0, d)); u8(0xC1u); u8(modrm(3, 7, d)); u8(n); }
+        void add32Imm(Reg d, uint32_t imm) { if (d >= 8) u8(rex(false, 0, d)); u8(0x81u); u8(modrm(3, 0, d)); u32(imm); }
         void sub32Imm(Reg d, uint32_t imm) { if (d >= 8) u8(rex(false, 0, d)); u8(0x81u); u8(modrm(3, 5, d)); u32(imm); }
         void and32Imm(Reg d, uint32_t imm) { if (d >= 8) u8(rex(false, 0, d)); u8(0x81u); u8(modrm(3, 4, d)); u32(imm); }
         void or32Imm(Reg d, uint32_t imm)  { if (d >= 8) u8(rex(false, 0, d)); u8(0x81u); u8(modrm(3, 1, d)); u32(imm); }
@@ -2439,6 +2809,10 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
         void cmp8MemImm(Reg base, int32_t disp, uint8_t imm) {
             if (base >= 8) u8(rex(false, 0, base));
             u8(0x80u); emitMem(7, base, disp); u8(imm);
+        }
+        void cmp8IdxImm(Reg base, Reg idx, int32_t disp, uint8_t imm) {
+            if (base >= 8 || idx >= 8) u8(rex(false, 0, base, idx));
+            u8(0x80u); emitMemIdx(7, base, idx, 0, disp); u8(imm);
         }
         void cmp16MemImm(Reg base, int32_t disp, uint16_t imm) {
             u8(0x66u);
@@ -2464,6 +2838,10 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
             u8(0xF7u); emitMem(7, base, disp);
         }
 
+        void cmov64(Cc cc, Reg dst, Reg src) {
+            u8(rex(true, dst, src));
+            u8(0x0Fu); u8(uint8_t(0x40u + cc)); u8(modrm(3, dst, src));
+        }
         void cmov32(Cc cc, Reg dst, Reg src) {
             if (dst >= 8 || src >= 8) u8(rex(false, dst, src));
             u8(0x0Fu); u8(uint8_t(0x40u + cc)); u8(modrm(3, dst, src));
@@ -2502,7 +2880,7 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
     const int32_t offSsh = offOf(ssh_);
     const int32_t offSsl = offOf(ssl_);
     const int32_t offXPtr = offOf(&xPtr_);
-    const int32_t offYPtr = offOf(&yPtr_);
+    constexpr int32_t kYDisp = int32_t(kMemSize * sizeof(uint32_t));
     const int32_t offSsiRxData = offOf(&ssiRxData_);
     const int32_t offSsiTxData = offOf(&ssiTxData_);
     const int32_t offSsiRxFull = offOf(&ssiRxFull_);
@@ -2511,74 +2889,121 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
     const int32_t offHandlersBound = offOf(&handlersBound_);
     const int32_t offRepActive = offOf(&repActive_);
     const int32_t offJitSlots = offOf(jitSlots_);
-
-    uint16_t knownLoopStart[512];
-    int initIdx = 0;
-    while (initIdx < 512) {
-        knownLoopStart[initIdx] = 0xFFFFu;
-        ++initIdx;
-    }
-    int scanIdx = 0;
-    while (scanIdx < 510) {
-        if (dec_[scanIdx].kind == OP_DO_IMM) {
-            const uint16_t endA = uint16_t(pPtr_[scanIdx + 1] & 0xFFFFu);
-            if (endA < 512u) knownLoopStart[endA] = uint16_t(scanIdx + 2);
-        }
-        ++scanIdx;
-    }
+    const int32_t offJitBlockHead = offOf(jitBlockHead_);
 
     X64 x{ static_cast<uint8_t*>(jitBuf_), 0, kJitCap, false };
 
     struct SlotFixup { size_t patchPos; uint16_t targetSlot; };
     struct PosFixup  { size_t patchPos; };
     struct PeriphRdStub { size_t jaePatch; size_t resumePos; Reg addrReg; Reg dstReg; };
-    struct PeriphWrStub { size_t jaePatch; size_t resumePos; Reg addrReg; Reg valReg; uint16_t nextPc; bool checkSsi; };
-    struct StepExitStub { size_t jlePatch; uint16_t slotPc; };
+    struct PeriphWrStub { size_t jaePatch; size_t resumePos; Reg addrReg; Reg valReg; uint16_t nextPc; bool checkSsi; uint8_t tailUnused; };
+    struct StepExitStub { size_t jlPatch; uint16_t slotPc; uint8_t blkLen; };
 
     std::vector<SlotFixup> slotFixups;
     std::vector<PosFixup> exitFlushFixups;
     std::vector<PosFixup> coldSsiFixups;
+    std::vector<PosFixup> sharedColdFixups;
     std::vector<PosFixup> dispatchPcFixups;
     std::vector<PeriphRdStub> periphRdStubs;
     std::vector<PeriphWrStub> periphWrStubs;
     std::vector<StepExitStub> stepExitStubs;
     slotFixups.reserve(256);
-    stepExitStubs.reserve(512);
+    stepExitStubs.reserve(256);
 
     // Prologue: save Win64 + SysV callee-saved regs and align stack to 16 bytes
+    // [RSP + 32] = stepsRemaining; [RSP + 36] = startRemaining; [RSP + 40] = JitBatchArgs*
+    // [RSP + 48] = R11 spill; [RSP + 56] = deferred aluRes or R10 spill; [RSP + 64] = eaX / coldAddr scratch
+    // [RSP + 72] = SysV RSI spill; [RSP + 80] = fusedTcc flag; [RSP + 88] = Y1 (64-bit sext)
+    // R15 = X0, RSI = X1, R11 = Y0 (64-bit sext); R10d = R3, EBP = R6
+    const Reg xyRegs3[3] = { R15, RSI, R11 };
+    auto emitFlushState = [&]() {
+        x.store64(RBX, offA, R12);
+        x.store64(RBX, offB, R13);
+        x.store16(RBX, offSr, R14);
+        x.store16(RBX, offR + 3 * 2, R10);
+        x.store16(RBX, offR + 6 * 2, RBP);
+        int xi = 0;
+        while (xi < 3) {
+            x.mov32(RAX, xyRegs3[xi]);
+            x.and32Imm(RAX, 0x00FFFFFFu);
+            x.store32(RBX, offXy + xi * 4, RAX);
+            ++xi;
+        }
+        x.load32(RAX, RSP, 88);
+        x.and32Imm(RAX, 0x00FFFFFFu);
+        x.store32(RBX, offXy + 12, RAX);
+    };
+
+    auto emitLoadState = [&]() {
+        x.load64(RDI, RBX, offXPtr);
+        x.load64(R12, RBX, offA);
+        x.load64(R13, RBX, offB);
+        x.load16z(R14, RBX, offSr);
+        x.load16z(R10, RBX, offR + 3 * 2);
+        x.load16z(RBP, RBX, offR + 6 * 2);
+        int xi = 0;
+        while (xi < 3) {
+            const Reg xr = xyRegs3[xi];
+            x.load32(xr, RBX, offXy + xi * 4);
+            x.shl32(xr, 8);
+            x.sar32(xr, 8);
+            x.movsxd(xr, xr);
+            ++xi;
+        }
+        x.load32(RAX, RBX, offXy + 12);
+        x.shl32(RAX, 8);
+        x.sar32(RAX, 8);
+        x.movsxd(RAX, RAX);
+        x.store64(RSP, 88, RAX);
+    };
+
+    auto emitReadXySext64 = [&](uint8_t xyIdx, Reg dst64) {
+        const uint8_t idx = uint8_t(xyIdx & 3u);
+        if (idx < 3u) {
+            const Reg src = xyRegs3[idx];
+            if (dst64 != src) x.mov64(dst64, src);
+            return;
+        }
+        x.load64(dst64, RSP, 88);
+    };
+
     x.push(RBX); x.push(RBP); x.push(RDI); x.push(RSI);
     x.push(R12); x.push(R13); x.push(R14); x.push(R15);
-    x.sub64Imm8(RSP, 56);
+    x.sub64Imm8(RSP, 104);
 #if defined(_WIN32)
     x.mov64(RBX, RCX);
-    x.mov32(R15, RDX);
-    x.store32(RSP, 32, RDX);
-    x.store64(RSP, 40, R8);
+    x.store64(RSP, 40, RDX);
+    x.load32(RAX, RDX, 32);
 #else
     x.mov64(RBX, RDI);
-    x.mov32(R15, RSI);
-    x.store32(RSP, 32, RSI);
-    x.store64(RSP, 40, RDX);
+    x.store64(RSP, 40, RSI);
+    x.load32(RAX, RSI, 32);
 #endif
-    x.load64(RDI, RBX, offXPtr);
-    x.load64(RSI, RBX, offYPtr);
-    x.load64(R12, RBX, offA);
-    x.load64(R13, RBX, offB);
-    x.load16z(R14, RBX, offSr);
+    x.store32(RSP, 32, RAX);
+    x.store32(RSP, 36, RAX);
+    emitLoadState();
 
     const size_t posDispatchPc = x.pos;
     x.load16z(RAX, RBX, offPc);
     x.cmp32Imm(RAX, 512u);
     exitFlushFixups.push_back({ x.jcc32(CC_AE) });
+    x.cmp8IdxImm(RBX, RAX, offJitBlockHead, 0u);
+    exitFlushFixups.push_back({ x.jcc32(CC_E) });
     x.jmpMemIdx64(RBX, RAX, offJitSlots);
 
     const size_t posExitFlush = x.pos;
-    x.store64(RBX, offA, R12);
-    x.store64(RBX, offB, R13);
-    x.store16(RBX, offSr, R14);
-    x.load32(RAX, RSP, 32);
-    x.sub32(RAX, R15);
-    x.add64Imm8(RSP, 56);
+    emitFlushState();
+    x.load64(RCX, RSP, 40);
+    x.load32(RAX, RSP, 36);
+    x.load32(R8, RSP, 32);
+    x.sub32(RAX, R8);
+    x.load32(RDX, RCX, 28);
+    x.add32(RDX, RAX);
+    x.store32(RCX, 28, RDX);
+    x.store32(RCX, 32, R8);
+    x.storeImm32(RCX, 36, 0u);
+    x.xor32(RAX, RAX);
+    x.add64Imm8(RSP, 104);
     x.pop(R15); x.pop(R14); x.pop(R13); x.pop(R12);
     x.pop(RSI); x.pop(RDI); x.pop(RBP); x.pop(RBX);
     x.ret();
@@ -2587,51 +3012,85 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
     x.storeImm8(RBX, offSsiTxWritten, 0);
     x.load32(RAX, RBX, offSsiTxData);
     x.load64(RCX, RSP, 40);
-    x.store32(RCX, 0, RAX);
-    x.store64(RBX, offA, R12);
-    x.store64(RBX, offB, R13);
-    x.store16(RBX, offSr, R14);
-    x.load32(RAX, RSP, 32);
-    x.sub32(RAX, R15);
-    x.or32Imm(RAX, 0x40000000u);
-    x.add64Imm8(RSP, 56);
+    x.load32(RDX, RCX, 24);
+    x.load64(R8, RCX, 8);
+    x.storeIdx32(R8, RDX, 2, RAX);
+    x.inc32(RDX);
+    x.store32(RCX, 24, RDX);
+    x.load32(RAX, RSP, 36);
+    x.sub32Mem(RAX, RSP, 32);
+    x.load32(R9, RCX, 28);
+    x.add32(R9, RAX);
+    x.store32(RCX, 28, R9);
+    x.storeImm32(RCX, 32, 0u);
+    x.storeImm32(RCX, 36, 1u);
+    emitFlushState();
+    x.movImm32(RAX, 1u);
+    x.add64Imm8(RSP, 104);
     x.pop(R15); x.pop(R14); x.pop(R13); x.pop(R12);
     x.pop(RSI); x.pop(RDI); x.pop(RBP); x.pop(RBX);
     x.ret();
 
+    const size_t posSharedCold = x.pos;
+    x.store32(RSP, 64, RAX);
+    emitFlushState();
+#if defined(_WIN32)
+    x.mov64(RCX, RBX);
+    x.load32(RDX, RSP, 64);
+#else
+    x.mov64(RDI, RBX);
+    x.load32(RSI, RSP, 64);
+#endif
+    x.movImm64(RAX, reinterpret_cast<uint64_t>(&Dsp56002::jitExecCold));
+    x.callReg(RAX);
+    x.u8(0x29u); x.emitMem(RAX, RSP, 32);
+    emitLoadState();
+    x.cmp8MemImm(RBX, offSsiTxWritten, 0u);
+    coldSsiFixups.push_back({ x.jcc32(CC_NE) });
+    if (noScaling) {
+        x.test32Imm(R14, SR_S0 | SR_S1);
+        exitFlushFixups.push_back({ x.jcc32(CC_NE) });
+    }
+    x.cmp8MemImm(RBX, offHandlersBound, 0u);
+    exitFlushFixups.push_back({ x.jcc32(CC_E) });
+    x.cmp8MemImm(RBX, offRepActive, 0u);
+    exitFlushFixups.push_back({ x.jcc32(CC_NE) });
+    dispatchPcFixups.push_back({ x.jmp32() });
+
     // Emit accumulator 24-bit limit into dstReg (clobbers RAX, RCX, RDX; updates SR_L in R14)
     auto emitLimAcc = [&](Reg accReg, Reg dstReg) {
         x.mov64(RAX, accReg);
-        x.test32Imm(R14, SR_S0 | SR_S1);
-        const size_t jNoScale = x.jcc8(CC_E);
-        x.test32Imm(R14, SR_S1);
-        const size_t jS0 = x.jcc8(CC_E);
-        x.add64(RAX, RAX);
-        const size_t jDoneScale = x.jmp8();
-        x.patchRel8(jS0, x.pos);
-        x.sar64(RAX, 1);
-        x.patchRel8(jNoScale, x.pos);
-        x.patchRel8(jDoneScale, x.pos);
+        if (!noScaling) {
+            x.test32Imm(R14, SR_S0 | SR_S1);
+            const size_t jNoScale = x.jcc8(CC_E);
+            x.test32Imm(R14, SR_S1);
+            const size_t jS0 = x.jcc8(CC_E);
+            x.add64(RAX, RAX);
+            const size_t jDoneScale = x.jmp8();
+            x.patchRel8(jS0, x.pos);
+            x.sar64(RAX, 1);
+            x.patchRel8(jNoScale, x.pos);
+            x.patchRel8(jDoneScale, x.pos);
+        }
 
+        x.mov64(RDX, RAX);
+        x.shr64(RDX, 63);
+        x.add32Imm(RDX, 0x007FFFFFu);
         x.mov64(RCX, RAX);
         x.sar64(RCX, 47);
         x.add64Imm8(RCX, 1);
-        x.cmp32Imm(RCX, 1u);
-        const size_t jSat = x.jcc8(CC_A);
         x.shr64(RAX, 24);
         x.and32Imm(RAX, 0x00FFFFFFu);
-        const size_t jDone = x.jmp8();
-        x.patchRel8(jSat, x.pos);
-        x.or32Imm(R14, SR_L);
-        x.test64(RAX, RAX);
-        x.movImm32(RAX, 0x007FFFFFu);
-        x.movImm32(RCX, 0x00800000u);
-        x.cmov32(CC_S, RAX, RCX);
-        x.patchRel8(jDone, x.pos);
+        x.cmp32Imm(RCX, 1u);
+        x.cmov32(CC_A, RAX, RDX);
+        x.mov32(RDX, R14);
+        x.or32Imm(RDX, SR_L);
+        x.cmp32Imm(RCX, 1u);
+        x.cmov32(CC_A, R14, RDX);
         if (dstReg != RAX) x.mov32(dstReg, RAX);
     };
 
-    // Emit CCR basic/full from res in RBP, optional carry in CL, ovf in DL (clobbers RAX, RCX, RDX)
+    // Emit CCR basic/full from res in R8, optional carry in CL, ovf in DL (clobbers RAX, RCX, RDX)
     auto emitCcr = [&](bool fullWithCarryInCl, bool hasOvfInDl, bool needUe) {
         const uint32_t clrMask = needUe
             ? (fullWithCarryInCl ? 0xFFC0u : 0xFFC1u)
@@ -2650,25 +3109,27 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
         }
         x.mov32(RAX, R14);
         x.or32Imm(RAX, SR_Z);
-        x.test64(RBP, RBP);
+        x.test64(R8, R8);
         x.cmov32(CC_E, R14, RAX);
         x.mov32(RAX, R14);
         x.or32Imm(RAX, SR_N);
-        x.test64(RBP, RBP);
+        x.test64(R8, R8);
         x.cmov32(CC_S, R14, RAX);
         if (!needUe) return;
 
-        x.mov64(RAX, RBP);
-        x.test32Imm(R14, SR_S0 | SR_S1);
-        const size_t jNoScale = x.jcc8(CC_E);
-        x.test32Imm(R14, SR_S1);
-        const size_t jS0 = x.jcc8(CC_E);
-        x.add64(RAX, RAX);
-        const size_t jDoneScale = x.jmp8();
-        x.patchRel8(jS0, x.pos);
-        x.sar64(RAX, 1);
-        x.patchRel8(jNoScale, x.pos);
-        x.patchRel8(jDoneScale, x.pos);
+        x.mov64(RAX, R8);
+        if (!noScaling) {
+            x.test32Imm(R14, SR_S0 | SR_S1);
+            const size_t jNoScale = x.jcc8(CC_E);
+            x.test32Imm(R14, SR_S1);
+            const size_t jS0 = x.jcc8(CC_E);
+            x.add64(RAX, RAX);
+            const size_t jDoneScale = x.jmp8();
+            x.patchRel8(jS0, x.pos);
+            x.sar64(RAX, 1);
+            x.patchRel8(jNoScale, x.pos);
+            x.patchRel8(jDoneScale, x.pos);
+        }
 
         x.mov32(RDX, R14);
         x.or32Imm(RDX, SR_E);
@@ -2688,82 +3149,104 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
         x.cmov32(CC_E, R14, RDX);
     };
 
-    auto canJitAlu = [](uint8_t b) -> bool {
-        if (b == 0u || (b & 0x80u) != 0u) return true;
-        if (b & 0x40u) {
-            const uint8_t op3 = uint8_t(b & 7u);
-            return op3 == 0u || op3 == 1u || op3 == 4u || op3 == 5u;
-        }
-        const uint8_t op6 = uint8_t(b & 0x37u);
-        return op6 == 0x01u || op6 == 0x03u || op6 == 0x05u
-            || op6 == 0x10u || op6 == 0x13u || op6 == 0x14u
-            || op6 == 0x20u || op6 == 0x22u || op6 == 0x30u
-            || op6 == 0x32u || op6 == 0x36u;
-    };
-
-    // Emit ALU into RBP; returns true if RBP holds a new accumulator value for dstIsBOut
-    auto emitAlu = [&](const DecodedOp& d, bool& dstIsBOut) -> bool {
+    // Emit ALU; writes destination accumulator immediately unless deferWrite is true (stored at [RSP + 56])
+    auto emitAlu = [&](const DecodedOp& d, bool& dstIsBOut, bool deferWrite, int fusedX64Cc = -1) -> bool {
         const uint8_t b = d.alu;
         dstIsBOut = (b & 0x08u) != 0u;
         if (b == 0u) return false;
         const bool doCcr = (d.needCcr != 0u);
         const bool needUe = (d.needCcr & 2u) != 0u;
 
+        auto emitCommitAcc = [&](bool dstB) -> bool {
+            if (!deferWrite) {
+                x.mov64(dstB ? R13 : R12, R8);
+                return false;
+            }
+            x.store64(RSP, 56, R8);
+            return true;
+        };
+
         if (b & 0x80u) {
             const uint8_t m = d.f4;
             dstIsBOut = (m & 0x20u) != 0u;
-            x.load32(RAX, RBX, offXy + int32_t(m & 3u) * 4);
-            x.shl32(RAX, 8); x.sar32(RAX, 8); x.movsxd(RAX, RAX);
-            x.load32(RCX, RBX, offXy + int32_t((m >> 2) & 3u) * 4);
-            x.shl32(RCX, 8); x.sar32(RCX, 8); x.movsxd(RCX, RCX);
-            x.imul64(RAX, RCX);
+            const uint8_t s1Idx = uint8_t(m & 3u);
+            const uint8_t s2Idx = uint8_t((m >> 2) & 3u);
+            emitReadXySext64(s1Idx, RAX);
+            if (s2Idx < 3u) x.imul64(RAX, xyRegs3[s2Idx]);
+            if (s2Idx == 3u) {
+                x.load64(RCX, RSP, 88);
+                x.imul64(RAX, RCX);
+            }
             x.add64(RAX, RAX);
             if (m & 0x10u) x.neg64(RAX);
             if (m & 0x40u) x.add64(RAX, dstIsBOut ? R13 : R12);
             if (m & 0x80u) {
-                x.test32Imm(R14, SR_S0 | SR_S1);
-                const size_t jScale = x.jcc8(CC_NE);
-                x.add64Imm32(RAX, 0x00800000);
-                x.test32Imm(RAX, 0x00FFFFFFu);
-                const size_t jNoTie = x.jcc8(CC_NE);
-                x.btr64Imm8(RAX, 24);
-                x.patchRel8(jNoTie, x.pos);
-                x.and64Imm32(RAX, -0x01000000);
-                const size_t jRndDone = x.jmp8();
-                x.patchRel8(jScale, x.pos);
-                x.test32Imm(R14, SR_S1);
-                const size_t jS0 = x.jcc8(CC_E);
-                x.add64Imm32(RAX, 0x00400000);
-                x.test32Imm(RAX, 0x007FFFFFu);
-                const size_t jNt1 = x.jcc8(CC_NE);
-                x.btr64Imm8(RAX, 23);
-                x.patchRel8(jNt1, x.pos);
-                x.and64Imm32(RAX, -0x00800000);
-                const size_t jDone1 = x.jmp8();
-                x.patchRel8(jS0, x.pos);
-                x.add64Imm32(RAX, 0x01000000);
-                x.test32Imm(RAX, 0x01FFFFFFu);
-                const size_t jNt0 = x.jcc8(CC_NE);
-                x.btr64Imm8(RAX, 25);
-                x.patchRel8(jNt0, x.pos);
-                x.and64Imm32(RAX, -0x02000000);
-                x.patchRel8(jDone1, x.pos);
-                x.patchRel8(jRndDone, x.pos);
+                if (noScaling) {
+                    x.add64Imm32(RAX, 0x00800000);
+                    x.test32Imm(RAX, 0x00FFFFFFu);
+                    const size_t jNoTie = x.jcc8(CC_NE);
+                    x.btr64Imm8(RAX, 24);
+                    x.patchRel8(jNoTie, x.pos);
+                    x.and64Imm32(RAX, -0x01000000);
+                }
+                if (!noScaling) {
+                    x.test32Imm(R14, SR_S0 | SR_S1);
+                    const size_t jScale = x.jcc8(CC_NE);
+                    x.add64Imm32(RAX, 0x00800000);
+                    x.test32Imm(RAX, 0x00FFFFFFu);
+                    const size_t jNoTie = x.jcc8(CC_NE);
+                    x.btr64Imm8(RAX, 24);
+                    x.patchRel8(jNoTie, x.pos);
+                    x.and64Imm32(RAX, -0x01000000);
+                    const size_t jRndDone = x.jmp8();
+                    x.patchRel8(jScale, x.pos);
+                    x.test32Imm(R14, SR_S1);
+                    const size_t jS0 = x.jcc8(CC_E);
+                    x.add64Imm32(RAX, 0x00400000);
+                    x.test32Imm(RAX, 0x007FFFFFu);
+                    const size_t jNt1 = x.jcc8(CC_NE);
+                    x.btr64Imm8(RAX, 23);
+                    x.patchRel8(jNt1, x.pos);
+                    x.and64Imm32(RAX, -0x00800000);
+                    const size_t jDone1 = x.jmp8();
+                    x.patchRel8(jS0, x.pos);
+                    x.add64Imm32(RAX, 0x01000000);
+                    x.test32Imm(RAX, 0x01FFFFFFu);
+                    const size_t jNt0 = x.jcc8(CC_NE);
+                    x.btr64Imm8(RAX, 25);
+                    x.patchRel8(jNt0, x.pos);
+                    x.and64Imm32(RAX, -0x02000000);
+                    x.patchRel8(jDone1, x.pos);
+                    x.patchRel8(jRndDone, x.pos);
+                }
             }
-            x.mov64(RBP, RAX);
-            x.shl64(RBP, 8);
-            x.sar64(RBP, 8);
+            x.mov64(R8, RAX);
+            x.shl64(R8, 8);
+            x.sar64(R8, 8);
+            if (fusedX64Cc <= -2) {
+                x.mov32(RDX, R14);
+                x.or32Imm(RDX, SR_L);
+                x.cmp64(R8, RAX);
+                x.cmov32(CC_NE, R14, RDX);
+                x.mov64(RCX, R8);
+                x.sar64(RCX, 47);
+                x.add64Imm8(RCX, 1);
+                x.cmp32Imm(RCX, 1u);
+                x.setcc((fusedX64Cc == -2) ? CC_BE : CC_A, RCX);
+                x.store8(RSP, 80, RCX);
+                return emitCommitAcc(dstIsBOut);
+            }
             if (!doCcr) {
                 x.mov32(RDX, R14);
                 x.or32Imm(RDX, SR_L);
-                x.cmp64(RBP, RAX);
+                x.cmp64(R8, RAX);
                 x.cmov32(CC_NE, R14, RDX);
-                return true;
+                return emitCommitAcc(dstIsBOut);
             }
-            x.cmp64(RBP, RAX);
+            x.cmp64(R8, RAX);
             x.setcc(CC_NE, RDX);
             emitCcr(false, true, needUe);
-            return true;
+            return emitCommitAcc(dstIsBOut);
         }
 
         const Reg dstAcc = dstIsBOut ? R13 : R12;
@@ -2771,38 +3254,75 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
         auto emitAddSub56 = [&](bool isSub, bool writeDst) -> bool {
             x.shl64(RAX, 8);
             x.shl64(RCX, 8);
+            if (fusedX64Cc >= 0) {
+                x.mov32(RDX, R14);
+                x.or32Imm(RDX, SR_L);
+                if (isSub) x.sub64(RAX, RCX);
+                if (!isSub) x.add64(RAX, RCX);
+                x.cmov32(CC_O, R14, RDX);
+                x.setcc(Cc(fusedX64Cc), RCX);
+                x.store8(RSP, 80, RCX);
+                if (!writeDst) return false;
+                x.sar64(RAX, 8);
+                x.mov64(R8, RAX);
+                return emitCommitAcc(dstIsBOut);
+            }
             if (!doCcr) {
                 x.mov32(RDX, R14);
                 x.or32Imm(RDX, SR_L);
                 if (isSub) x.sub64(RAX, RCX);
                 if (!isSub) x.add64(RAX, RCX);
                 x.cmov32(CC_O, R14, RDX);
-                if (writeDst) {
-                    x.sar64(RAX, 8);
-                    x.mov64(RBP, RAX);
-                }
-                return writeDst;
+                if (!writeDst) return false;
+                x.sar64(RAX, 8);
+                x.mov64(R8, RAX);
+                return emitCommitAcc(dstIsBOut);
             }
             if (isSub) x.sub64(RAX, RCX);
             if (!isSub) x.add64(RAX, RCX);
+            if (!needUe) {
+                x.setcc(CC_B, RCX);
+                x.setcc(CC_O, RDX);
+                if (writeDst) x.mov64(R8, RAX);
+                x.setcc(CC_E, RAX);
+                x.setcc(CC_S, R9);
+                x.movzx8(RCX, RCX);
+                x.movzx8(RDX, RDX);
+                x.movzx8(RAX, RAX);
+                x.movzx8(R9, R9);
+                x.shl32(RAX, 2);
+                x.shl32(R9, 3);
+                x.or32(RCX, RAX);
+                x.or32(RCX, R9);
+                x.mov32(RAX, RDX);
+                x.shl32(RDX, 6);
+                x.add32(RAX, RAX);
+                x.or32(RCX, RDX);
+                x.or32(RCX, RAX);
+                x.and32Imm(R14, 0xFFF0u);
+                x.or32(R14, RCX);
+                if (!writeDst) return false;
+                x.sar64(R8, 8);
+                return emitCommitAcc(dstIsBOut);
+            }
             x.setcc(CC_B, RCX);
             x.setcc(CC_O, RDX);
             x.sar64(RAX, 8);
-            x.mov64(RBP, RAX);
-            emitCcr(true, true, needUe);
-            return writeDst;
+            x.mov64(R8, RAX);
+            emitCcr(true, true, true);
+            if (!writeDst) return false;
+            return emitCommitAcc(dstIsBOut);
         };
 
         if (b & 0x40u) {
             const uint8_t j = uint8_t((b >> 4) & 3u);
             const uint8_t xyIdx = uint8_t(((j & 1u) << 1) | (j >> 1));
             const uint8_t op3 = uint8_t(b & 7u);
-            x.load32(RCX, RBX, offXy + int32_t(xyIdx) * 4);
-            x.shl64(RCX, 40);
-            x.sar64(RCX, 16);
+            emitReadXySext64(xyIdx, RCX);
+            x.shl64(RCX, 24);
             if (op3 == 1u) {
-                x.mov64(RBP, RCX);
-                return true;
+                x.mov64(R8, RCX);
+                return emitCommitAcc(dstIsBOut);
             }
             x.mov64(RAX, dstAcc);
             return emitAddSub56(op3 != 0u, op3 != 5u);
@@ -2810,23 +3330,23 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
 
         const uint8_t op6 = uint8_t(b & 0x37u);
         if (op6 == 0x01u) {
-            x.mov64(RBP, srcAcc);
-            return true;
+            x.mov64(R8, srcAcc);
+            return emitCommitAcc(dstIsBOut);
         }
         if (op6 == 0x03u) {
             if (doCcr) {
-                x.mov64(RBP, dstAcc);
+                x.mov64(R8, dstAcc);
                 emitCcr(false, false, needUe);
             }
             return false;
         }
         if (op6 == 0x13u) {
-            x.xor32(RBP, RBP);
+            x.xor32(R8, R8);
             if (doCcr) {
                 x.and32Imm(R14, uint32_t(~(SR_V | SR_N | SR_E)) & 0xFFFFu);
                 x.or32Imm(R14, SR_Z | SR_U);
             }
-            return true;
+            return emitCommitAcc(dstIsBOut);
         }
         if (op6 == 0x05u || op6 == 0x10u || op6 == 0x14u) {
             x.mov64(RAX, dstAcc);
@@ -2834,25 +3354,23 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
             return emitAddSub56(op6 != 0x10u, op6 != 0x05u);
         }
         if (op6 == 0x20u || op6 == 0x30u) {
-            const int hiIdx = (op6 == 0x20u) ? 1 : 3;
-            const int loIdx = (op6 == 0x20u) ? 0 : 2;
-            x.load32(RCX, RBX, offXy + hiIdx * 4);
-            x.shl64(RCX, 40);
-            x.sar64(RCX, 16);
-            x.load32(RDX, RBX, offXy + loIdx * 4);
+            if (op6 == 0x20u) x.mov64(RCX, RSI);
+            if (op6 == 0x30u) x.load64(RCX, RSP, 88);
+            x.shl64(RCX, 24);
+            x.mov32(RDX, (op6 == 0x20u) ? R15 : R11);
             x.and32Imm(RDX, 0x00FFFFFFu);
             x.or64(RCX, RDX);
             x.mov64(RAX, dstAcc);
             return emitAddSub56(false, true);
         }
         if (op6 == 0x22u) {
-            x.mov64(RBP, dstAcc);
-            x.sar64(RBP, 1);
+            x.mov64(R8, dstAcc);
+            x.sar64(R8, 1);
             if (doCcr) {
                 x.setcc(CC_B, RCX);
                 emitCcr(true, false, needUe);
             }
-            return true;
+            return emitCommitAcc(dstIsBOut);
         }
         if (op6 == 0x32u) {
             x.mov64(RAX, dstAcc);
@@ -2865,15 +3383,194 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
         return emitAddSub56(true, true);
     };
 
-    // Emit AGU for eaFast (modes 0..5, 7) -> address in dstAddr (R10 or R11); clobbers RAX, RCX, RDX
+    // Emit AGU for eaFast (modes 0..5, 7) -> address in dstAddr; clobbers ONLY RAX, RCX, RDX (R3 in R10d, R6 in EBP)
     auto emitEa = [&](uint8_t mmrrr, Reg dstAddr) {
         const uint8_t mode = uint8_t((mmrrr >> 3) & 7u);
         const uint8_t r = uint8_t(mmrrr & 7u);
-        x.load16z(RAX, RBX, offR + int32_t(r) * 2);
+        const bool inReg = (r == 3u || r == 6u);
+        const Reg rReg = (r == 3u) ? R10 : RBP;
         if (mode == 4u) {
-            x.mov32(dstAddr, RAX);
+            if (inReg) {
+                if (dstAddr != rReg) x.mov32(dstAddr, rReg);
+                return;
+            }
+            x.load16z(dstAddr, RBX, offR + int32_t(r) * 2);
             return;
         }
+        const bool hasStaticN = (jitStaticNMask_ & uint8_t(1u << r)) != 0u;
+        const int32_t staticN = int32_t(int16_t(jitStaticN_[r]));
+        const bool hasConstBase = (jitConstBaseMask_ & uint8_t(1u << r)) != 0u;
+        const uint32_t constBase = uint32_t(jitStaticBase_[r]);
+        if ((jitStaticMMask_ & uint8_t(1u << r)) != 0u) {
+            const uint16_t mv = jitStaticM_[r];
+            if (mv == 0u || mv > 0x7FFFu) {
+                if (inReg) x.mov32(RAX, rReg);
+                if (!inReg) x.load16z(RAX, RBX, offR + int32_t(r) * 2);
+                if (mode != 5u && mode != 7u) x.mov32(dstAddr, RAX);
+                if (mode == 3u) x.inc32(RAX);
+                if (mode == 2u || mode == 7u) x.dec32(RAX);
+                if ((mode == 0u || mode == 1u || mode == 5u) && hasStaticN) {
+                    const int32_t dlt = (mode == 0u) ? -staticN : staticN;
+                    if (dlt != 0) x.add32Imm(RAX, uint32_t(dlt));
+                }
+                if ((mode == 0u || mode == 1u || mode == 5u) && !hasStaticN) {
+                    x.load16s(RDX, RBX, offN + int32_t(r) * 2);
+                    if (mode == 0u) x.sub32(RAX, RDX);
+                    if (mode != 0u) x.add32(RAX, RDX);
+                }
+                x.and32Imm(RAX, 0xFFFFu);
+                if (mode != 5u && inReg) x.mov32(rReg, RAX);
+                if (mode != 5u && !inReg) x.store16(RBX, offR + int32_t(r) * 2, RAX);
+                if (mode == 5u || mode == 7u) x.mov32(dstAddr, RAX);
+                return;
+            }
+            if ((mv & uint16_t(mv + 1u)) == 0u) {
+                const uint32_t lowMask = uint32_t(mv);
+                const uint32_t hiMask = (~lowMask) & 0xFFFFu;
+                if (inReg) x.mov32(RAX, rReg);
+                if (!inReg) x.load16z(RAX, RBX, offR + int32_t(r) * 2);
+                if (mode != 5u && mode != 7u) x.mov32(dstAddr, RAX);
+                if (!hasConstBase) {
+                    x.mov32(RCX, RAX);
+                    x.and32Imm(RCX, hiMask);
+                }
+                if (mode == 3u) x.inc32(RAX);
+                if (mode == 2u || mode == 7u) x.dec32(RAX);
+                if ((mode == 0u || mode == 1u || mode == 5u) && hasStaticN) {
+                    const int32_t dlt = (mode == 0u) ? -staticN : staticN;
+                    if (dlt != 0) x.add32Imm(RAX, uint32_t(dlt));
+                }
+                if ((mode == 0u || mode == 1u || mode == 5u) && !hasStaticN) {
+                    x.load16s(RDX, RBX, offN + int32_t(r) * 2);
+                    if (mode == 0u) x.sub32(RAX, RDX);
+                    if (mode != 0u) x.add32(RAX, RDX);
+                }
+                x.and32Imm(RAX, lowMask);
+                if (hasConstBase) {
+                    if (constBase != 0u) x.or32Imm(RAX, constBase);
+                    if (mode != 5u && inReg) x.mov32(rReg, RAX);
+                    if (mode != 5u && !inReg) x.store16(RBX, offR + int32_t(r) * 2, RAX);
+                    if (mode == 5u || mode == 7u) x.mov32(dstAddr, RAX);
+                    return;
+                }
+                x.or32(RCX, RAX);
+                if (mode != 5u && inReg) x.mov32(rReg, RCX);
+                if (mode != 5u && !inReg) x.store16(RBX, offR + int32_t(r) * 2, RCX);
+                if (mode == 5u || mode == 7u) x.mov32(dstAddr, RCX);
+                return;
+            }
+            const uint32_t immMask = uint32_t(mMask_[r]);
+            const uint32_t lowMask = (~immMask) & 0xFFFFu;
+            const uint32_t immSize = uint32_t(mSize_[r]);
+            const bool hasConstDelta = (mode == 3u || mode == 2u || mode == 7u || hasStaticN);
+            int32_t constDelta = 0;
+            if (mode == 3u) constDelta = 1;
+            if (mode == 2u || mode == 7u) constDelta = -1;
+            if ((mode == 0u || mode == 1u || mode == 5u) && hasStaticN) {
+                constDelta = (mode == 0u) ? -staticN : staticN;
+            }
+            const uint32_t absDelta = uint32_t(constDelta < 0 ? -constDelta : constDelta);
+            if (hasConstBase && hasConstDelta && absDelta < immSize) {
+                if (inReg) x.mov32(RAX, rReg);
+                if (!inReg) x.load16z(RAX, RBX, offR + int32_t(r) * 2);
+                if (mode != 5u && mode != 7u) x.mov32(dstAddr, RAX);
+                if (constDelta > 0) {
+                    x.mov32(RCX, RAX);
+                    x.add32Imm(RAX, absDelta);
+                    x.sub32Imm(RCX, immSize - absDelta);
+                    x.cmp32Imm(RAX, constBase + immSize);
+                    x.cmov32(CC_AE, RAX, RCX);
+                }
+                if (constDelta < 0) {
+                    x.mov32(RCX, RAX);
+                    x.add32Imm(RCX, immSize - absDelta);
+                    x.sub32Imm(RAX, absDelta);
+                    if (constBase == 0u) x.cmov32(CC_S, RAX, RCX);
+                    if (constBase != 0u) {
+                        x.cmp32Imm(RAX, constBase);
+                        x.cmov32(CC_L, RAX, RCX);
+                    }
+                }
+                if (mode != 5u && inReg) x.mov32(rReg, RAX);
+                if (mode != 5u && !inReg) x.store16(RBX, offR + int32_t(r) * 2, RAX);
+                if (mode == 5u || mode == 7u) x.mov32(dstAddr, RAX);
+                return;
+            }
+            if (hasConstDelta && constDelta >= 0 && absDelta < immSize && (lowMask + absDelta) < 2u * immSize) {
+                if (inReg) x.mov32(RAX, rReg);
+                if (!inReg) x.load16z(RAX, RBX, offR + int32_t(r) * 2);
+                if (mode != 5u && mode != 7u) x.mov32(dstAddr, RAX);
+                if (absDelta > 0u) {
+                    x.mov32(RDX, RAX);
+                    x.and32Imm(RDX, lowMask);
+                    x.mov32(RCX, RAX);
+                    x.add32Imm(RAX, absDelta);
+                    x.sub32Imm(RCX, immSize - absDelta);
+                    x.cmp32Imm(RDX, immSize - absDelta);
+                    x.cmov32(CC_AE, RAX, RCX);
+                    x.and32Imm(RAX, 0xFFFFu);
+                }
+                if (mode != 5u && inReg) x.mov32(rReg, RAX);
+                if (mode != 5u && !inReg) x.store16(RBX, offR + int32_t(r) * 2, RAX);
+                if (mode == 5u) x.mov32(dstAddr, RAX);
+                return;
+            }
+            if (hasConstDelta && constDelta < 0 && absDelta < immSize) {
+                if (inReg) x.mov32(RAX, rReg);
+                if (!inReg) x.load16z(RAX, RBX, offR + int32_t(r) * 2);
+                if (mode != 5u && mode != 7u) x.mov32(dstAddr, RAX);
+                x.mov32(RCX, RAX);
+                x.and32Imm(RCX, immMask);
+                x.sub32(RAX, RCX);
+                x.sub32Imm(RAX, absDelta);
+                x.mov32(RDX, RAX);
+                x.add32Imm(RDX, immSize);
+                x.test32(RAX, RAX);
+                x.cmov32(CC_S, RAX, RDX);
+                x.mov32(RDX, RAX);
+                x.sub32Imm(RDX, immSize);
+                x.cmov32(CC_GE, RAX, RDX);
+                x.add32(RCX, RAX);
+                x.and32Imm(RCX, 0xFFFFu);
+                if (mode != 5u && inReg) x.mov32(rReg, RCX);
+                if (mode != 5u && !inReg) x.store16(RBX, offR + int32_t(r) * 2, RCX);
+                if (mode == 5u || mode == 7u) x.mov32(dstAddr, RCX);
+                return;
+            }
+            if (inReg) x.mov32(RAX, rReg);
+            if (!inReg) x.load16z(RAX, RBX, offR + int32_t(r) * 2);
+            if (mode != 5u && mode != 7u) x.mov32(dstAddr, RAX);
+            x.mov32(RCX, RAX);
+            x.and32Imm(RCX, immMask);
+            x.sub32(RAX, RCX);
+            x.load16s(RDX, RBX, offN + int32_t(r) * 2);
+            if (mode == 0u) x.neg32(RDX);
+            x.add32(RAX, RDX);
+            x.mov32(RDX, RAX);
+            x.add32Imm(RDX, immSize);
+            x.test32(RAX, RAX);
+            x.cmov32(CC_S, RAX, RDX);
+            x.mov32(RDX, RAX);
+            x.sub32Imm(RDX, immSize);
+            x.cmov32(CC_GE, RAX, RDX);
+            x.cmp32Imm(RAX, immSize);
+            const size_t jFastImm = x.jcc8(CC_B);
+            x.cdq();
+            x.idivMem32(RBX, offMSize + int32_t(r) * 4);
+            x.mov32(RAX, RDX);
+            x.add32Imm(RDX, immSize);
+            x.test32(RAX, RAX);
+            x.cmov32(CC_S, RAX, RDX);
+            x.patchRel8(jFastImm, x.pos);
+            x.add32(RCX, RAX);
+            x.and32Imm(RCX, 0xFFFFu);
+            if (mode != 5u && inReg) x.mov32(rReg, RCX);
+            if (mode != 5u && !inReg) x.store16(RBX, offR + int32_t(r) * 2, RCX);
+            if (mode == 5u) x.mov32(dstAddr, RCX);
+            return;
+        }
+        if (inReg) x.mov32(RAX, rReg);
+        if (!inReg) x.load16z(RAX, RBX, offR + int32_t(r) * 2);
         x.mov32(dstAddr, RAX);
         x.load16z(RCX, RBX, offMMask + int32_t(r) * 2);
         x.and32(RCX, RAX);
@@ -2884,7 +3581,9 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
             x.sub32Mem(RDX, RBX, offMSize + int32_t(r) * 4);
             x.cmov32(CC_GE, RAX, RDX);
             x.add32(RCX, RAX);
-            x.store16(RBX, offR + int32_t(r) * 2, RCX);
+            x.and32Imm(RCX, 0xFFFFu);
+            if (inReg) x.mov32(rReg, RCX);
+            if (!inReg) x.store16(RBX, offR + int32_t(r) * 2, RCX);
             return;
         }
         if (mode == 2u || mode == 7u) {
@@ -2897,39 +3596,36 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
             x.sub32Mem(RDX, RBX, offMSize + int32_t(r) * 4);
             x.cmov32(CC_GE, RAX, RDX);
             x.add32(RCX, RAX);
-            x.store16(RBX, offR + int32_t(r) * 2, RCX);
-            if (mode == 7u) {
-                x.and32Imm(RCX, 0xFFFFu);
-                x.mov32(dstAddr, RCX);
-            }
+            x.and32Imm(RCX, 0xFFFFu);
+            if (inReg) x.mov32(rReg, RCX);
+            if (!inReg) x.store16(RBX, offR + int32_t(r) * 2, RCX);
+            if (mode == 7u) x.mov32(dstAddr, RCX);
             return;
         }
         x.load16s(RDX, RBX, offN + int32_t(r) * 2);
         if (mode == 0u) x.neg32(RDX);
-        x.load32(R8, RBX, offMSize + int32_t(r) * 4);
         x.add32(RAX, RDX);
         x.mov32(RDX, RAX);
-        x.add32(RDX, R8);
+        x.u8(0x03u); x.emitMem(RDX, RBX, offMSize + int32_t(r) * 4);
         x.test32(RAX, RAX);
         x.cmov32(CC_S, RAX, RDX);
         x.mov32(RDX, RAX);
-        x.sub32(RDX, R8);
+        x.sub32Mem(RDX, RBX, offMSize + int32_t(r) * 4);
         x.cmov32(CC_GE, RAX, RDX);
-        x.cmp32(RAX, R8);
+        x.u8(0x3Bu); x.emitMem(RAX, RBX, offMSize + int32_t(r) * 4);
         const size_t jFastOk = x.jcc8(CC_B);
         x.cdq();
         x.idivMem32(RBX, offMSize + int32_t(r) * 4);
         x.mov32(RAX, RDX);
-        x.add32(RDX, R8);
+        x.u8(0x03u); x.emitMem(RDX, RBX, offMSize + int32_t(r) * 4);
         x.test32(RAX, RAX);
         x.cmov32(CC_S, RAX, RDX);
         x.patchRel8(jFastOk, x.pos);
         x.add32(RCX, RAX);
-        if (mode != 5u) x.store16(RBX, offR + int32_t(r) * 2, RCX);
-        if (mode == 5u) {
-            x.and32Imm(RCX, 0xFFFFu);
-            x.mov32(dstAddr, RCX);
-        }
+        x.and32Imm(RCX, 0xFFFFu);
+        if (mode != 5u && inReg) x.mov32(rReg, RCX);
+        if (mode != 5u && !inReg) x.store16(RBX, offR + int32_t(r) * 2, RCX);
+        if (mode == 5u) x.mov32(dstAddr, RCX);
     };
 
     auto emitDualEa = [&](uint8_t mmrrr, Reg dstAddr) {
@@ -2942,8 +3638,15 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
     };
 
     auto emitRdReg5 = [&](uint8_t reg, Reg dst32) {
-        if (reg >= 0x04u && reg <= 0x07u) {
-            x.load32(dst32, RBX, offXy + int32_t(reg - 0x04u) * 4);
+        if (reg >= 0x04u && reg <= 0x06u) {
+            const Reg src = xyRegs3[reg - 0x04u];
+            if (dst32 != src) x.mov32(dst32, src);
+            x.and32Imm(dst32, 0x00FFFFFFu);
+            return;
+        }
+        if (reg == 0x07u) {
+            x.load32(dst32, RSP, 88);
+            x.and32Imm(dst32, 0x00FFFFFFu);
             return;
         }
         if (reg == 0x08u || reg == 0x09u) {
@@ -2970,21 +3673,45 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
             return;
         }
         if (reg >= 0x10u && reg <= 0x17u) {
-            x.load16z(dst32, RBX, offR + int32_t(reg & 7u) * 2);
+            const uint8_t rr = uint8_t(reg & 7u);
+            if (rr == 3u) {
+                if (dst32 != R10) x.mov32(dst32, R10);
+                return;
+            }
+            if (rr == 6u) {
+                if (dst32 != RBP) x.mov32(dst32, RBP);
+                return;
+            }
+            x.load16z(dst32, RBX, offR + int32_t(rr) * 2);
             return;
         }
         if (reg >= 0x18u && reg <= 0x1Fu) {
-            x.load16z(dst32, RBX, offN + int32_t(reg & 7u) * 2);
+            const uint8_t nr = uint8_t(reg & 7u);
+            if ((jitStaticNMask_ & uint8_t(1u << nr)) != 0u) {
+                x.movImm32(dst32, jitStaticN_[nr]);
+                return;
+            }
+            x.load16z(dst32, RBX, offN + int32_t(nr) * 2);
             return;
         }
         x.xor32(dst32, dst32);
     };
 
     auto emitWrReg5 = [&](uint8_t reg, Reg src32) {
-        if (reg >= 0x04u && reg <= 0x07u) {
-            x.mov32(RAX, src32);
-            x.and32Imm(RAX, 0x00FFFFFFu);
-            x.store32(RBX, offXy + int32_t(reg - 0x04u) * 4, RAX);
+        if (reg >= 0x04u && reg <= 0x06u) {
+            const Reg dst = xyRegs3[reg - 0x04u];
+            if (src32 != dst) x.mov32(dst, src32);
+            x.shl32(dst, 8);
+            x.sar32(dst, 8);
+            x.movsxd(dst, dst);
+            return;
+        }
+        if (reg == 0x07u) {
+            if (src32 != RAX) x.mov32(RAX, src32);
+            x.shl32(RAX, 8);
+            x.sar32(RAX, 8);
+            x.movsxd(RAX, RAX);
+            x.store64(RSP, 88, RAX);
             return;
         }
         if (reg == 0x08u || reg == 0x09u) {
@@ -3028,7 +3755,18 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
             return;
         }
         if (reg >= 0x10u && reg <= 0x17u) {
-            x.store16(RBX, offR + int32_t(reg & 7u) * 2, src32);
+            const uint8_t rr = uint8_t(reg & 7u);
+            if (rr == 3u) {
+                if (src32 != R10) x.mov32(R10, src32);
+                x.and32Imm(R10, 0xFFFFu);
+                return;
+            }
+            if (rr == 6u) {
+                if (src32 != RBP) x.mov32(RBP, src32);
+                x.and32Imm(RBP, 0xFFFFu);
+                return;
+            }
+            x.store16(RBX, offR + int32_t(rr) * 2, src32);
             return;
         }
         if (reg >= 0x18u && reg <= 0x1Fu) {
@@ -3036,26 +3774,36 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
         }
     };
 
-    auto emitReadMemX = [&](Reg dst32, Reg addr32) {
+    auto emitReadMemX = [&](Reg dst32, Reg addr32, bool safeAddr = false) {
+        if (safeAddr) {
+            x.loadIdx32(dst32, RDI, addr32, 2);
+            return;
+        }
         x.cmp32Imm(addr32, 0xFFC0u);
         const size_t jPeriph = x.jcc32(CC_AE);
         x.loadIdx32(dst32, RDI, addr32, 2);
         periphRdStubs.push_back({ jPeriph, x.pos, addr32, dst32 });
     };
 
-    auto emitWriteMemX = [&](Reg addr32, Reg val32, uint16_t nextPc, bool checkSsi) {
+    auto emitWriteMemX = [&](Reg addr32, Reg val32, uint16_t nextPc, bool checkSsi, uint8_t tailUnused, bool safeAddr = false) {
+        if (safeAddr) {
+            x.mov32(RAX, val32);
+            x.and32Imm(RAX, 0x00FFFFFFu);
+            x.storeIdx32(RDI, addr32, 2, RAX);
+            return;
+        }
         x.cmp32Imm(addr32, 0xFFC0u);
         const size_t jPeriph = x.jcc32(CC_AE);
         x.mov32(RAX, val32);
         x.and32Imm(RAX, 0x00FFFFFFu);
         x.storeIdx32(RDI, addr32, 2, RAX);
-        periphWrStubs.push_back({ jPeriph, x.pos, addr32, val32, nextPc, checkSsi });
+        periphWrStubs.push_back({ jPeriph, x.pos, addr32, val32, nextPc, checkSsi, tailUnused });
     };
 
     auto emitWriteMemY = [&](Reg addr32, Reg val32) {
         x.mov32(RAX, val32);
         x.and32Imm(RAX, 0x00FFFFFFu);
-        x.storeIdx32(RSI, addr32, 2, RAX);
+        x.storeIdx32(RDI, addr32, 2, RAX, kYDisp);
     };
 
     // Evaluate DSP56002 condition code cc (0..15); returns X64 Cc that is TRUE when DSP condOk(cc) is TRUE!
@@ -3136,34 +3884,6 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
         x.patchRel8(jNotLa, x.pos);
     };
 
-    auto emitColdSlot = [&](uint16_t addr) {
-        x.store64(RBX, offA, R12);
-        x.store64(RBX, offB, R13);
-        x.store16(RBX, offSr, R14);
-#if defined(_WIN32)
-        x.mov64(RCX, RBX);
-        x.movImm32(RDX, addr);
-#else
-        x.mov64(RDI, RBX);
-        x.movImm32(RSI, addr);
-#endif
-        x.movImm64(RAX, reinterpret_cast<uint64_t>(&Dsp56002::jitExecCold));
-        x.callReg(RAX);
-        x.sub32(R15, RAX);
-        x.load64(RDI, RBX, offXPtr);
-        x.load64(RSI, RBX, offYPtr);
-        x.load64(R12, RBX, offA);
-        x.load64(R13, RBX, offB);
-        x.load16z(R14, RBX, offSr);
-        x.cmp8MemImm(RBX, offSsiTxWritten, 0u);
-        coldSsiFixups.push_back({ x.jcc32(CC_NE) });
-        x.cmp8MemImm(RBX, offHandlersBound, 0u);
-        exitFlushFixups.push_back({ x.jcc32(CC_E) });
-        x.cmp8MemImm(RBX, offRepActive, 0u);
-        exitFlushFixups.push_back({ x.jcc32(CC_NE) });
-        dispatchPcFixups.push_back({ x.jmp32() });
-    };
-
     auto rdXY2 = [&](uint8_t idx2, bool isY, Reg dst32) {
         const uint8_t reg5 = (idx2 < 2u) ? uint8_t((isY ? 0x06u : 0x04u) + idx2) : uint8_t(0x0Cu + idx2);
         emitRdReg5(reg5, dst32);
@@ -3173,12 +3893,43 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
         emitWrReg5(reg5, src32);
     };
 
+    auto mapFusedAddSubCond = [](uint8_t dspCc) -> int {
+        const uint8_t c = uint8_t(dspCc & 0xFu);
+        if (c == 0x0u) return CC_AE;
+        if (c == 0x8u) return CC_B;
+        if (c == 0x1u) return CC_GE;
+        if (c == 0x9u) return CC_L;
+        if (c == 0x2u) return CC_NE;
+        if (c == 0xAu) return CC_E;
+        if (c == 0x3u) return CC_NS;
+        if (c == 0xBu) return CC_S;
+        if (c == 0x7u) return CC_G;
+        if (c == 0xFu) return CC_LE;
+        return -1;
+    };
+    auto isAddSubAlu = [](uint8_t b) -> bool {
+        if (b == 0u || (b & 0x80u) != 0u) return false;
+        if (b & 0x40u) {
+            const uint8_t op3 = uint8_t(b & 7u);
+            return op3 == 0u || op3 == 4u || op3 == 5u;
+        }
+        const uint8_t op6 = uint8_t(b & 0x37u);
+        return op6 == 0x05u || op6 == 0x10u || op6 == 0x14u
+            || op6 == 0x20u || op6 == 0x30u || op6 == 0x32u || op6 == 0x36u;
+    };
+
+    bool fusedTccPending = false;
     uint16_t addr = 0;
     while (addr < 512u) {
+        const bool useFusedTcc = fusedTccPending;
+        fusedTccPending = false;
         jitSlots_[addr] = x.buf + x.pos;
-        x.test32(R15, R15);
-        stepExitStubs.push_back({ x.jcc32(CC_LE), addr });
-        x.dec32(R15);
+        if (jitBlockHead_[addr] != 0u) {
+            const uint8_t bLen = blockLen[addr];
+            x.u8(0x81u); x.emitMem(5, RSP, 32); x.u32(bLen);
+            stepExitStubs.push_back({ x.jcc32(CC_L), addr, bLen });
+        }
+        const uint8_t tailUnused = uint8_t(blockEnd[addr] - addr);
 
         const DecodedOp& d = dec_[addr];
         const OpKind k = d.kind;
@@ -3187,9 +3938,40 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
             || (k >= OP_DUAL_RR_MPY && k <= OP_SXY_EXT);
 
         if (isPar && !canJitAlu(d.alu)) {
-            emitColdSlot(addr);
+            x.movImm32(RAX, addr);
+            sharedColdFixups.push_back({ x.jmp32() });
             ++addr;
             continue;
+        }
+
+        int fusedCc = -1;
+        const bool canTryFuseTcc = isPar && k != OP_SXY_EXT && !canBeLa[addr]
+            && addr + 1u < 512u && !canBeLa[addr + 1u] && jitBlockHead_[addr + 1u] == 0u
+            && dec_[addr + 1u].kind == OP_TCC && curLiveIn != nullptr && addr + 2u < 512u
+            && curLiveIn[addr + 2u] == 0u;
+        if (canTryFuseTcc) {
+            bool noUnsafeXWr = true;
+            if (k >= OP_DUAL_RR_MPY && k <= OP_DUAL_XY && (d.f3 & 1u) == 0u
+                && (jitSafeXMask_ & uint8_t(1u << (d.f1 & 7u))) == 0u) {
+                noUnsafeXWr = false;
+            }
+            if ((k == OP_SX_WR_NOP || k == OP_SX_WR_ALU) && d.f2 != 0u
+                && (jitSafeXMask_ & uint8_t(1u << (d.f1 & 7u))) == 0u) {
+                noUnsafeXWr = false;
+            }
+            if (k == OP_MOVE_XR && (d.f0 & 0x40u) == 0u
+                && (jitSafeXMask_ & uint8_t(1u << (d.f0 & 7u))) == 0u) {
+                noUnsafeXWr = false;
+            }
+            if (noUnsafeXWr && isAddSubAlu(d.alu)) {
+                fusedCc = mapFusedAddSubCond(dec_[addr + 1u].f0);
+                if (fusedCc >= 0) fusedTccPending = true;
+            }
+            if (noUnsafeXWr && noScaling && (d.alu & 0x80u) != 0u) {
+                const uint8_t tc = uint8_t(dec_[addr + 1u].f0 & 0xFu);
+                if (tc == 0x5u) { fusedCc = -2; fusedTccPending = true; }
+                if (tc == 0xDu) { fusedCc = -3; fusedTccPending = true; }
+            }
         }
 
         if (k == OP_NOP) {
@@ -3199,27 +3981,35 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
         }
         if (k == OP_ALU_ONLY || k == OP_ALU_MPY) {
             bool dstB = false;
-            if (emitAlu(d, dstB)) x.mov64(dstB ? R13 : R12, RBP);
+            emitAlu(d, dstB, false, fusedCc);
             emitDoCheckIfLa(addr);
             ++addr;
             continue;
         }
         if (k >= OP_DUAL_RR_MPY && k <= OP_DUAL_XY) {
-            bool dstB = false;
-            const bool hasAlu = emitAlu(d, dstB);
-            emitDualEa(d.f1, R10);
-            emitDualEa(d.f2, R11);
             const bool wx = (d.f3 & 1u) != 0u;
             const bool wy = (d.f3 & 2u) != 0u;
-            if (wx) emitReadMemX(R8, R10);
-            if (!wx) rdXY2(uint8_t(d.f0 & 3u), false, R8);
-            if (wy) x.loadIdx32(R9, RSI, R11, 2);
-            if (!wy) rdXY2(uint8_t(d.f0 >> 2), true, R9);
-            if (hasAlu) x.mov64(dstB ? R13 : R12, RBP);
+            const bool defer = (!wx && (d.f0 & 3u) >= 2u) || (!wy && (d.f0 >> 2) >= 2u);
+            bool dstB = false;
+            const bool hasAlu = emitAlu(d, dstB, defer, fusedCc);
+            const bool safeRx = (jitSafeXMask_ & uint8_t(1u << (d.f1 & 7u))) != 0u;
+            emitDualEa(d.f1, R8);
+            emitDualEa(d.f2, R9);
+            if (wx) emitReadMemX(R8, R8, safeRx);
+            if (!wx) {
+                x.store32(RSP, 64, R8);
+                rdXY2(uint8_t(d.f0 & 3u), false, R8);
+            }
+            if (wy) x.loadIdx32(R9, RDI, R9, 2, kYDisp);
+            if (!wy) rdXY2(uint8_t(d.f0 >> 2), true, RCX);
+            if (hasAlu) x.load64(dstB ? R13 : R12, RSP, 56);
+            if (!wy) emitWriteMemY(R9, RCX);
             if (wx) wrXY2(uint8_t(d.f0 & 3u), false, R8);
             if (wy) wrXY2(uint8_t(d.f0 >> 2), true, R9);
-            if (!wy) emitWriteMemY(R11, R9);
-            if (!wx) emitWriteMemX(R10, R8, uint16_t(addr + 1u), !canBeLa[addr]);
+            if (!wx) {
+                x.load32(R9, RSP, 64);
+                emitWriteMemX(R9, R8, uint16_t(addr + 1u), !canBeLa[addr], tailUnused, safeRx);
+            }
             emitDoCheckIfLa(addr);
             ++addr;
             continue;
@@ -3228,28 +4018,50 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
             const bool isY = (k >= OP_SY_RD_NOP);
             const bool isRd = (k == OP_SX_RD_NOP || k == OP_SX_RD_MPY || k == OP_SX_RD_ALU
                             || k == OP_SY_RD_NOP || k == OP_SY_RD_MPY || k == OP_SY_RD_ALU);
+            const bool defer = !isRd && (d.f0 >= 0x08u && d.f0 <= 0x0Fu);
             bool dstB = false;
-            const bool hasAlu = emitAlu(d, dstB);
-            if (d.f2 != 0u) emitEa(d.f1, R10);
-            if (d.f2 == 0u) x.movImm32(R10, d.f1);
-            if (isRd && !isY) emitReadMemX(R8, R10);
-            if (isRd && isY)  x.loadIdx32(R8, RSI, R10, 2);
+            const bool hasAlu = emitAlu(d, dstB, defer, fusedCc);
+            if (d.f2 == 0u) {
+                const int32_t disp = (isY ? kYDisp : 0) + int32_t(d.f1) * 4;
+                if (isRd) x.load32(R8, RDI, disp);
+                if (!isRd) emitRdReg5(d.f0, R8);
+                if (hasAlu) x.load64(dstB ? R13 : R12, RSP, 56);
+                if (isRd) emitWrReg5(d.f0, R8);
+                if (!isRd) {
+                    x.mov32(RAX, R8);
+                    x.and32Imm(RAX, 0x00FFFFFFu);
+                    x.store32(RDI, disp, RAX);
+                }
+                emitDoCheckIfLa(addr);
+                ++addr;
+                continue;
+            }
+            const bool safeRx = (jitSafeXMask_ & uint8_t(1u << (d.f1 & 7u))) != 0u;
+            emitEa(d.f1, R9);
+            if (isRd && !isY) emitReadMemX(R8, R9, safeRx);
+            if (isRd && isY)  x.loadIdx32(R8, RDI, R9, 2, kYDisp);
             if (!isRd) emitRdReg5(d.f0, R8);
-            if (hasAlu) x.mov64(dstB ? R13 : R12, RBP);
+            if (hasAlu) x.load64(dstB ? R13 : R12, RSP, 56);
             if (isRd) emitWrReg5(d.f0, R8);
-            if (!isRd && isY)  emitWriteMemY(R10, R8);
-            if (!isRd && !isY) emitWriteMemX(R10, R8, uint16_t(addr + 1u), !canBeLa[addr]);
+            if (!isRd && isY)  emitWriteMemY(R9, R8);
+            if (!isRd && !isY) emitWriteMemX(R9, R8, uint16_t(addr + 1u), !canBeLa[addr], tailUnused, safeRx);
             emitDoCheckIfLa(addr);
             ++addr;
             continue;
         }
         if (k == OP_L_RD) {
             bool dstB = false;
-            const bool hasAlu = emitAlu(d, dstB);
-            if (d.f2 != 0u) emitEa(d.f1, R10);
-            if (d.f2 == 0u) x.movImm32(R10, d.f1);
-            emitReadMemX(R8, R10);
-            x.loadIdx32(R9, RSI, R10, 2);
+            const bool hasAlu = emitAlu(d, dstB, d.f0 <= 1u, fusedCc);
+            if (d.f2 != 0u) {
+                const bool safeRx = (jitSafeXMask_ & uint8_t(1u << (d.f1 & 7u))) != 0u;
+                emitEa(d.f1, R9);
+                emitReadMemX(R8, R9, safeRx);
+                x.loadIdx32(R9, RDI, R9, 2, kYDisp);
+            }
+            if (d.f2 == 0u) {
+                x.load32(R8, RDI, int32_t(d.f1) * 4);
+                x.load32(R9, RDI, kYDisp + int32_t(d.f1) * 4);
+            }
             x.and32Imm(R8, 0x00FFFFFFu);
             x.and32Imm(R9, 0x00FFFFFFu);
             if (d.f0 <= 1u) {
@@ -3257,20 +4069,26 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
                 x.mov64(RAX, acc);
                 x.sar64(RAX, 48);
                 x.shl64(RAX, 48);
-                if (hasAlu) x.mov64(dstB ? R13 : R12, RBP);
+                if (hasAlu) x.load64(dstB ? R13 : R12, RSP, 56);
                 x.shl64(R8, 24);
                 x.or64(RAX, R8);
                 x.or64(RAX, R9);
                 x.mov64(acc, RAX);
             }
-            if (d.f0 == 2u || d.f0 == 3u) {
-                if (hasAlu) x.mov64(dstB ? R13 : R12, RBP);
-                const int32_t base = (d.f0 == 2u) ? 0 : 8;
-                x.store32(RBX, offXy + base + 4, R8);
-                x.store32(RBX, offXy + base, R9);
+            if (d.f0 == 2u) {
+                x.mov32(RSI, R8);
+                x.shl32(RSI, 8); x.sar32(RSI, 8); x.movsxd(RSI, RSI);
+                x.mov32(R15, R9);
+                x.shl32(R15, 8); x.sar32(R15, 8); x.movsxd(R15, R15);
+            }
+            if (d.f0 == 3u) {
+                x.mov32(RAX, R8);
+                x.shl32(RAX, 8); x.sar32(RAX, 8); x.movsxd(RAX, RAX);
+                x.store64(RSP, 88, RAX);
+                x.mov32(R11, R9);
+                x.shl32(R11, 8); x.sar32(R11, 8); x.movsxd(R11, R11);
             }
             if (d.f0 == 4u || d.f0 == 5u) {
-                if (hasAlu) x.mov64(dstB ? R13 : R12, RBP);
                 x.shl64(R8, 40);
                 x.sar64(R8, 16);
                 x.or64(R8, R9);
@@ -3290,25 +4108,52 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
         }
         if (k == OP_SXY_EXT && !canBeLa[addr] && addr + 1u < 512u) {
             const uint32_t ext = pPtr_[addr + 1u] & 0xFFFFFFu;
-            bool dstB = false;
-            const bool hasAlu = emitAlu(d, dstB);
+            const uint32_t extAddr = ext & 0xFFFFu;
             const bool isRd = (d.f1 & 1u) != 0u;
             const bool isY  = (d.f1 & 2u) != 0u;
             const bool isIm = (d.f1 & 4u) != 0u;
+            if (isRd && isIm && d.f0 >= 0x10u && d.f0 <= 0x17u) {
+                const uint8_t rr = uint8_t(d.f0 & 7u);
+                const bool badSafe = ((jitSafeXMask_ & uint8_t(1u << rr)) != 0u) && (extAddr >= 0x8000u);
+                const bool badBase = ((jitConstBaseMask_ & uint8_t(1u << rr)) != 0u)
+                    && ((uint16_t(extAddr) & mMask_[rr]) != jitStaticBase_[rr]
+                        || uint32_t(uint16_t(extAddr) - jitStaticBase_[rr]) >= uint32_t(mSize_[rr]));
+                if (badSafe || badBase) {
+                    x.movImm32(RAX, addr);
+                    sharedColdFixups.push_back({ x.jmp32() });
+                    ++addr;
+                    continue;
+                }
+            }
+            const bool defer = !isRd && (d.f0 >= 0x08u && d.f0 <= 0x0Fu);
+            bool dstB = false;
+            const bool hasAlu = emitAlu(d, dstB, defer, fusedCc);
             if (isRd && isIm) x.movImm32(R8, ext);
             if (isRd && !isIm) {
-                x.movImm32(R10, ext & 0xFFFFu);
-                if (isY) x.loadIdx32(R8, RSI, R10, 2);
-                if (!isY) emitReadMemX(R8, R10);
+                if (isY) x.load32(R8, RDI, kYDisp + int32_t(extAddr) * 4);
+                if (!isY && extAddr < 0xFFC0u) x.load32(R8, RDI, int32_t(extAddr) * 4);
+                if (!isY && extAddr >= 0xFFC0u) {
+                    x.movImm32(R9, extAddr);
+                    emitReadMemX(R8, R9);
+                }
             }
-            if (!isRd) {
-                x.movImm32(R10, ext & 0xFFFFu);
-                emitRdReg5(d.f0, R8);
-            }
-            if (hasAlu) x.mov64(dstB ? R13 : R12, RBP);
+            if (!isRd) emitRdReg5(d.f0, R8);
+            if (hasAlu) x.load64(dstB ? R13 : R12, RSP, 56);
             if (isRd) emitWrReg5(d.f0, R8);
-            if (!isRd && isY) emitWriteMemY(R10, R8);
-            if (!isRd && !isY) emitWriteMemX(R10, R8, uint16_t(addr + 2u), true);
+            if (!isRd && isY) {
+                x.mov32(RAX, R8);
+                x.and32Imm(RAX, 0x00FFFFFFu);
+                x.store32(RDI, kYDisp + int32_t(extAddr) * 4, RAX);
+            }
+            if (!isRd && !isY && extAddr < 0xFFC0u) {
+                x.mov32(RAX, R8);
+                x.and32Imm(RAX, 0x00FFFFFFu);
+                x.store32(RDI, int32_t(extAddr) * 4, RAX);
+            }
+            if (!isRd && !isY && extAddr >= 0xFFC0u) {
+                x.movImm32(R9, extAddr);
+                emitWriteMemX(R9, R8, uint16_t(addr + 2u), true, tailUnused);
+            }
             if (addr + 2u < 512u) slotFixups.push_back({ x.jmp32(), uint16_t(addr + 2u) });
             if (addr + 2u >= 512u) {
                 x.storeImm16(RBX, offPc, uint16_t(addr + 2u));
@@ -3319,38 +4164,59 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
         }
         if (k == OP_MOVE_XR || k == OP_MOVE_RY) {
             const bool isRY = (k == OP_MOVE_RY);
+            const bool safeRx = (jitSafeXMask_ & uint8_t(1u << (d.f0 & 7u))) != 0u;
             bool dstB = false;
-            const bool hasAlu = emitAlu(d, dstB);
-            emitEa(uint8_t(d.f0 & 0x3Fu), R10);
-            emitLimAcc((d.f1 & 4u) ? R13 : R12, R9);
+            const bool hasAlu = emitAlu(d, dstB, true, fusedCc);
+            emitEa(uint8_t(d.f0 & 0x3Fu), R9);
             const bool isRd = (d.f0 & 0x40u) != 0u;
-            if (isRd && !isRY) emitReadMemX(R8, R10);
-            if (isRd && isRY)  x.loadIdx32(R8, RSI, R10, 2);
+            if (isRd && !isRY) emitReadMemX(R8, R9, safeRx);
+            if (isRd && isRY)  x.loadIdx32(R8, RDI, R9, 2, kYDisp);
             if (!isRd) rdXY2(uint8_t(d.f1 & 3u), isRY, R8);
-            if (hasAlu) x.mov64(dstB ? R13 : R12, RBP);
-            if (isRd) wrXY2(uint8_t(d.f1 & 3u), isRY, R8);
-            if (!isRd && isRY) emitWriteMemY(R10, R8);
-            if (!isRd && !isRY) emitWriteMemX(R10, R8, uint16_t(addr + 1u), !canBeLa[addr]);
+            emitLimAcc((d.f1 & 4u) ? R13 : R12, RCX);
+            if (hasAlu) x.load64(dstB ? R13 : R12, RSP, 56);
             const int32_t sideIdx = (isRY ? 0 : 2) + int32_t((d.f1 >> 3) & 1u);
-            x.store32(RBX, offXy + sideIdx * 4, R9);
+            emitWrReg5(uint8_t(0x04 + sideIdx), RCX);
+            if (isRd) wrXY2(uint8_t(d.f1 & 3u), isRY, R8);
+            if (!isRd && isRY) emitWriteMemY(R9, R8);
+            if (!isRd && !isRY) emitWriteMemX(R9, R8, uint16_t(addr + 1u), !canBeLa[addr], tailUnused, safeRx);
             emitDoCheckIfLa(addr);
             ++addr;
             continue;
         }
         if (k == OP_MOVE_REG) {
+            const bool defer = (d.f0 >= 0x08u && d.f0 <= 0x0Fu);
             bool dstB = false;
-            const bool hasAlu = emitAlu(d, dstB);
+            const bool hasAlu = emitAlu(d, dstB, defer, fusedCc);
             emitRdReg5(d.f0, R8);
-            if (hasAlu) x.mov64(dstB ? R13 : R12, RBP);
+            if (hasAlu) x.load64(dstB ? R13 : R12, RSP, 56);
             emitWrReg5(d.f1, R8);
             emitDoCheckIfLa(addr);
             ++addr;
             continue;
         }
         if (k == OP_MOVE_IMM8) {
+            bool immDeopt = false;
+            if (d.f0 >= 0x18u && d.f0 <= 0x1Fu
+                && (jitStaticNMask_ & uint8_t(1u << (d.f0 & 7u))) != 0u
+                && uint16_t(d.f1) != jitStaticN_[d.f0 & 7u]) {
+                immDeopt = true;
+            }
+            if (d.f0 >= 0x10u && d.f0 <= 0x17u) {
+                const uint8_t rr = uint8_t(d.f0 & 7u);
+                if ((jitConstBaseMask_ & uint8_t(1u << rr)) != 0u
+                    && ((uint16_t(d.f1) & mMask_[rr]) != jitStaticBase_[rr]
+                        || uint32_t(uint16_t(d.f1) - jitStaticBase_[rr]) >= uint32_t(mSize_[rr]))) {
+                    immDeopt = true;
+                }
+            }
+            if (immDeopt) {
+                x.movImm32(RAX, addr);
+                sharedColdFixups.push_back({ x.jmp32() });
+                ++addr;
+                continue;
+            }
             bool dstB = false;
-            const bool hasAlu = emitAlu(d, dstB);
-            if (hasAlu) x.mov64(dstB ? R13 : R12, RBP);
+            emitAlu(d, dstB, false, fusedCc);
             const bool isFrac = (d.f0 >= 0x04u && d.f0 <= 0x07u) || d.f0 == 0x0Eu || d.f0 == 0x0Fu;
             const uint32_t imm = isFrac ? (uint32_t(d.f1) << 16) : uint32_t(d.f1);
             x.movImm32(R8, imm);
@@ -3361,31 +4227,34 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
         }
         if (k == OP_R_UPDATE) {
             bool dstB = false;
-            const bool hasAlu = emitAlu(d, dstB);
-            emitEa(d.f0, R10);
-            if (hasAlu) x.mov64(dstB ? R13 : R12, RBP);
+            emitAlu(d, dstB, false, fusedCc);
+            emitEa(d.f0, R9);
             emitDoCheckIfLa(addr);
             ++addr;
             continue;
         }
         if (k == OP_TCC) {
-            const Cc trueCc = emitTestCond(d.f0);
-            const size_t jSkip = x.jcc8(Cc(uint8_t(trueCc) ^ 1u));
             const bool dstB = (d.f1 & 0x08u) != 0u;
+            const Reg accDst = dstB ? R13 : R12;
             const uint8_t jjj = uint8_t(d.f1 & 7u);
-            if (jjj == 0u) x.mov64(dstB ? R13 : R12, dstB ? R12 : R13);
             if (jjj >= 4u) {
-                static constexpr int kTccXy[4] = { 0, 2, 1, 3 };
-                x.load32(RAX, RBX, offXy + kTccXy[jjj - 4u] * 4);
-                x.shl64(RAX, 40);
-                x.sar64(RAX, 16);
-                x.mov64(dstB ? R13 : R12, RAX);
+                static constexpr uint8_t kTccXy[4] = { 0u, 2u, 1u, 3u };
+                emitReadXySext64(kTccXy[jjj - 4u], R8);
+                x.shl64(R8, 24);
             }
             if (d.f1 & 0x10u) {
-                x.load16z(RAX, RBX, offR + int32_t(d.f2 & 7u) * 2);
-                x.store16(RBX, offR + int32_t(d.f2 >> 3) * 2, RAX);
+                emitRdReg5(uint8_t(0x10u + (d.f2 & 7u)), R9);
+                emitRdReg5(uint8_t(0x10u + (d.f2 >> 3)), RDX);
             }
-            x.patchRel8(jSkip, x.pos);
+            Cc trueCc = CC_NE;
+            if (useFusedTcc) x.cmp8MemImm(RSP, 80, 0u);
+            if (!useFusedTcc) trueCc = emitTestCond(d.f0);
+            if (jjj == 0u) x.cmov64(trueCc, accDst, dstB ? R12 : R13);
+            if (jjj >= 4u) x.cmov64(trueCc, accDst, R8);
+            if (d.f1 & 0x10u) {
+                x.cmov32(trueCc, RDX, R9);
+                emitWrReg5(uint8_t(0x10u + (d.f2 >> 3)), RDX);
+            }
             emitDoCheckIfLa(addr);
             ++addr;
             continue;
@@ -3439,6 +4308,8 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
             x.store16(RBX, offPc, RCX);
             x.cmp32Imm(RCX, 512u);
             exitFlushFixups.push_back({ x.jcc32(CC_AE) });
+            x.cmp8IdxImm(RBX, RCX, offJitBlockHead, 0u);
+            exitFlushFixups.push_back({ x.jcc32(CC_E) });
             x.jmpMemIdx64(RBX, RCX, offJitSlots);
             ++addr;
             continue;
@@ -3459,16 +4330,46 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
             x.store32(RBX, offSsiTxData, RAX);
             x.storeImm8(RBX, offSsiTxEmpty, 0);
             x.storeImm8(RBX, offSsiTxWritten, 0);
-            x.storeImm16(RBX, offPc, uint16_t(addr + 1u));
             x.load64(RCX, RSP, 40);
-            x.store32(RCX, 0, RAX);
-            x.store64(RBX, offA, R12);
-            x.store64(RBX, offB, R13);
-            x.store16(RBX, offSr, R14);
-            x.load32(RAX, RSP, 32);
-            x.sub32(RAX, R15);
-            x.or32Imm(RAX, 0x40000000u);
-            x.add64Imm8(RSP, 56);
+            x.load32(RDX, RCX, 24);
+            x.load64(R8, RCX, 8);
+            x.storeIdx32(R8, RDX, 2, RAX);
+            x.load32(RAX, RSP, 36);
+            x.sub32Mem(RAX, RSP, 32);
+            x.load32(R9, RCX, 28);
+            x.add32(R9, RAX);
+            x.store32(RCX, 28, R9);
+            x.inc32(RDX);
+            x.store32(RCX, 24, RDX);
+            x.load32(R9, RCX, 20);
+            x.cmp32(RDX, R9);
+            const size_t jDoneAll = x.jcc8(CC_GE);
+            x.load64(R8, RCX, 0);
+            x.test64(R8, R8);
+            const size_t jNoRx = x.jcc8(CC_E);
+            x.loadIdx32(RAX, R8, RDX, 2);
+            x.shl32(RAX, 8);
+            x.sar32(RAX, 8);
+            x.store32(RBX, offSsiRxData, RAX);
+            x.storeImm8(RBX, offSsiRxFull, 1);
+            x.patchRel8(jNoRx, x.pos);
+            x.storeImm8(RBX, offSsiTxEmpty, 1);
+            x.load32(RAX, RCX, 16);
+            x.store32(RSP, 32, RAX);
+            x.store32(RSP, 36, RAX);
+            x.store32(RCX, 32, RAX);
+            if (addr + 1u < 512u) slotFixups.push_back({ x.jmp32(), uint16_t(addr + 1u) });
+            if (addr + 1u >= 512u) {
+                x.storeImm16(RBX, offPc, uint16_t(addr + 1u));
+                exitFlushFixups.push_back({ x.jmp32() });
+            }
+            x.patchRel8(jDoneAll, x.pos);
+            x.storeImm16(RBX, offPc, uint16_t(addr + 1u));
+            x.storeImm32(RCX, 32, 0u);
+            x.storeImm32(RCX, 36, 1u);
+            emitFlushState();
+            x.movImm32(RAX, 1u);
+            x.add64Imm8(RSP, 104);
             x.pop(R15); x.pop(R14); x.pop(R13); x.pop(R12);
             x.pop(RSI); x.pop(RDI); x.pop(RBP); x.pop(RBX);
             x.ret();
@@ -3524,6 +4425,17 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
         if (k == OP_MOVEC_IMM && d.f0 <= 0x27u) {
             const uint8_t r = uint8_t(d.f0 & 7u);
             const uint16_t val = d.f1;
+            if ((jitStaticMMask_ & uint8_t(1u << r)) != 0u) {
+                if (val != jitStaticM_[r]) {
+                    x.movImm32(RAX, addr);
+                    sharedColdFixups.push_back({ x.jmp32() });
+                    ++addr;
+                    continue;
+                }
+                emitDoCheckIfLa(addr);
+                ++addr;
+                continue;
+            }
             x.storeImm16(RBX, offOf(&m_[r]), val);
             if (val >= 1u && val <= 0x7FFFu) {
                 const int32_t modSize = int32_t(val) + 1;
@@ -3543,27 +4455,32 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
             continue;
         }
         if (k == OP_MOVEC_AA_M) {
-            const Reg memBase = (d.f2 & 2u) ? RSI : RDI;
+            const int32_t aaDisp = ((d.f2 & 2u) ? kYDisp : 0) + int32_t(d.f1) * 4;
             if ((d.f2 & 1u) == 0u) {
                 x.load16z(RAX, RBX, offOf(&m_[d.f0]));
-                x.store32(memBase, int32_t(d.f1) * 4, RAX);
+                x.store32(RDI, aaDisp, RAX);
             }
             if ((d.f2 & 1u) != 0u) {
-                x.load32(RAX, memBase, int32_t(d.f1) * 4);
+                x.store64(RSP, 48, R11);
+                x.store32(RSP, 56, R10);
+                x.load32(RAX, RDI, aaDisp);
 #if defined(_WIN32)
                 x.mov64(RCX, RBX);
                 x.movImm32(RDX, d.f0);
                 x.mov32(R8, RAX);
 #else
+                x.store64(RSP, 72, RSI);
                 x.mov64(RDI, RBX);
                 x.movImm32(RSI, d.f0);
                 x.mov32(RDX, RAX);
 #endif
                 x.movImm64(RAX, reinterpret_cast<uint64_t>(&Dsp56002::jitSetM));
                 x.callReg(RAX);
+                x.load64(R11, RSP, 48);
+                x.load32(R10, RSP, 56);
 #if !defined(_WIN32)
                 x.load64(RDI, RBX, offXPtr);
-                x.load64(RSI, RBX, offYPtr);
+                x.load64(RSI, RSP, 72);
 #endif
             }
             emitDoCheckIfLa(addr);
@@ -3576,11 +4493,10 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
             const uint32_t iters = (cnt == 0u) ? 65536u : uint32_t(cnt);
             const uint32_t nextOp = pPtr_[addr + 1u] & 0xFFFFFFu;
             const uint8_t dj = uint8_t((nextOp >> 4) & 3u);
-            const int32_t xyIdx = int32_t(((dj & 1u) << 1) | (dj >> 1));
+            const uint8_t xyIdx = uint8_t(((dj & 1u) << 1) | (dj >> 1));
             const Reg acc = (nextOp & 0x08u) ? R13 : R12;
-            x.load32(RCX, RBX, offXy + xyIdx * 4);
-            x.shl64(RCX, 40);
-            x.sar64(RCX, 16);
+            emitReadXySext64(xyIdx, RCX);
+            x.shl64(RCX, 24);
             x.mov32(RDX, R14);
             x.and32Imm(RDX, 1u);
             x.movImm32(R8, iters);
@@ -3606,15 +4522,15 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
             x.patchRel8(jMore, loopTop);
             x.and32Imm(R14, uint32_t(~SR_C) & 0xFFFFu);
             x.or32(R14, RDX);
-            x.sub32Imm(R15, iters);
+            x.u8(0x81u); x.emitMem(5, RSP, 32); x.u32(iters);
             slotFixups.push_back({ x.jmp32(), uint16_t(addr + 2u) });
             ++addr;
             continue;
         }
         if (k == OP_BTST_AA) {
-            const Reg memBase = d.f2 ? RSI : RDI;
+            const int32_t aaDisp = (d.f2 ? kYDisp : 0) + int32_t(d.f0) * 4;
             const uint32_t mask = 1u << d.f1;
-            x.load32(RCX, memBase, int32_t(d.f0) * 4);
+            x.load32(RCX, RDI, aaDisp);
             x.and32Imm(R14, uint32_t(~SR_C) & 0xFFFFu);
             x.mov32(RAX, R14);
             x.or32Imm(RAX, SR_C);
@@ -3624,7 +4540,7 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
                 if (d.f3 == 0u) x.and32Imm(RCX, (~mask) & 0x00FFFFFFu);
                 if (d.f3 == 1u) x.or32Imm(RCX, mask & 0x00FFFFFFu);
                 if (d.f3 == 2u) x.xor32Imm(RCX, mask & 0x00FFFFFFu);
-                x.store32(memBase, int32_t(d.f0) * 4, RCX);
+                x.store32(RDI, aaDisp, RCX);
             }
             emitDoCheckIfLa(addr);
             ++addr;
@@ -3660,7 +4576,8 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
             continue;
         }
 
-        emitColdSlot(addr);
+        x.movImm32(RAX, addr);
+        sharedColdFixups.push_back({ x.jmp32() });
         ++addr;
     }
 
@@ -3671,7 +4588,8 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
     // Cold step-limit exit stubs (keep hot L1 I-cache completely free of exit stores)
     size_t si = 0;
     while (si < stepExitStubs.size()) {
-        x.patchRel32(stepExitStubs[si].jlePatch, x.pos);
+        x.patchRel32(stepExitStubs[si].jlPatch, x.pos);
+        x.u8(0x81u); x.emitMem(0, RSP, 32); x.u32(stepExitStubs[si].blkLen);
         x.storeImm16(RBX, offPc, stepExitStubs[si].slotPc);
         exitFlushFixups.push_back({ x.jmp32() });
         ++si;
@@ -3688,17 +4606,18 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
         x.mov64(RCX, RBX);
         x.mov32(RDX, st.addrReg);
 #else
+        x.store64(RSP, 0, RSI);
         x.mov64(RDI, RBX);
         x.mov32(RSI, st.addrReg);
 #endif
         x.movImm64(RAX, reinterpret_cast<uint64_t>(&Dsp56002::jitReadPeriphX));
         x.callReg(RAX);
-        x.add64Imm8(RSP, 32);
-        x.pop(R11); x.pop(R10); x.pop(R9); x.pop(R8);
 #if !defined(_WIN32)
         x.load64(RDI, RBX, offXPtr);
-        x.load64(RSI, RBX, offYPtr);
+        x.load64(RSI, RSP, 0);
 #endif
+        x.add64Imm8(RSP, 32);
+        x.pop(R11); x.pop(R10); x.pop(R9); x.pop(R8);
         x.mov32(st.dstReg, RAX);
         const size_t jBack = x.jmp32();
         x.patchRel32(jBack, st.resumePos);
@@ -3717,21 +4636,25 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
         x.mov32(RDX, st.addrReg);
         x.mov64(RCX, RBX);
 #else
+        x.store64(RSP, 0, RSI);
         x.mov32(RDX, st.valReg);
         x.mov32(RSI, st.addrReg);
         x.mov64(RDI, RBX);
 #endif
         x.movImm64(RAX, reinterpret_cast<uint64_t>(&Dsp56002::jitWritePeriphX));
         x.callReg(RAX);
-        x.add64Imm8(RSP, 32);
-        x.pop(R11); x.pop(R10); x.pop(R9); x.pop(R8);
 #if !defined(_WIN32)
         x.load64(RDI, RBX, offXPtr);
-        x.load64(RSI, RBX, offYPtr);
+        x.load64(RSI, RSP, 0);
 #endif
+        x.add64Imm8(RSP, 32);
+        x.pop(R11); x.pop(R10); x.pop(R9); x.pop(R8);
         if (st.checkSsi) {
             x.cmp8MemImm(RBX, offSsiTxWritten, 0u);
             const size_t jNoSsi = x.jcc8(CC_E);
+            if (st.tailUnused > 0u) {
+                x.u8(0x81u); x.emitMem(0, RSP, 32); x.u32(st.tailUnused);
+            }
             x.storeImm16(RBX, offPc, st.nextPc);
             coldSsiFixups.push_back({ x.jmp32() });
             x.patchRel8(jNoSsi, x.pos);
@@ -3768,6 +4691,11 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
         x.patchRel32(coldSsiFixups[ci].patchPos, posColdSsiExit);
         ++ci;
     }
+    size_t sci = 0;
+    while (sci < sharedColdFixups.size()) {
+        x.patchRel32(sharedColdFixups[sci].patchPos, posSharedCold);
+        ++sci;
+    }
     size_t di = 0;
     while (di < dispatchPcFixups.size()) {
         x.patchRel32(dispatchPcFixups[di].patchPos, posDispatchPc);
@@ -3788,7 +4716,74 @@ void Dsp56002::compileJit(const bool canBeLa[512]) {
         return;
     }
 #endif
-    jitFn_ = reinterpret_cast<int (*)(Dsp56002*, int, int32_t*)>(jitBuf_);
+    jitFn_ = reinterpret_cast<int (*)(Dsp56002*, JitBatchArgs*)>(jitBuf_);
+#endif
+}
+
+bool Dsp56002::runHalfSampleBatch(int maxHalfSteps, const int32_t* rxIn, int32_t* txOut, int numHalfSamples) {
+    if (txOut == nullptr || numHalfSamples <= 0) return false;
+    if (!running_) {
+        std::memset(txOut, 0, sizeof(int32_t) * size_t(numHalfSamples));
+        return false;
+    }
+    if (!repActive_ && (cvr_ & 0x80u) && (hcr_ & 0x04u)) {
+        serviceHostCommand();
+    }
+    if (rxIn != nullptr) setSsiRx(rxIn[0]);
+    setSsiTxReady(true);
+    ssiTxWritten_ = false;
+
+#if defined(NL1_DSP_JIT_X64)
+    JitBatchArgs args{ rxIn, txOut, maxHalfSteps, numHalfSamples, 0, 0, maxHalfSteps, 0 };
+    while (args.done < args.count) {
+        if (!repActive_ && (cvr_ & 0x80u) && (hcr_ & 0x04u)) {
+            serviceHostCommand();
+        }
+        const bool jitReady = handlersBound_ && jitFn_ != nullptr
+            && args.curRemaining >= 32 && !repActive_ && pc_ < 512u && jitBlockHead_[pc_] != 0u
+            && !((sr_ & SR_LF) != 0u && la_ < 512u && !jitLa_[la_])
+            && !(((sr_ & (SR_S0 | SR_S1)) != 0u) && jitNoScaling_);
+        if (jitReady) {
+            args.ssiEmitted = 0;
+            jitFn_(this, &args);
+            if (args.done >= args.count) {
+                totalInstructions_ += uint64_t(args.totalSteps);
+                return true;
+            }
+            if (args.ssiEmitted != 0) {
+                if (rxIn != nullptr) setSsiRx(rxIn[args.done]);
+                setSsiTxReady(true);
+                ssiTxWritten_ = false;
+                args.curRemaining = maxHalfSteps;
+                continue;
+            }
+        }
+        totalInstructions_ += uint64_t(args.totalSteps);
+        args.totalSteps = 0;
+        txOut[args.done] = 0;
+        runUntilSsiTx(args.curRemaining, txOut[args.done]);
+        ++args.done;
+        if (args.done < args.count) {
+            if (rxIn != nullptr) setSsiRx(rxIn[args.done]);
+            setSsiTxReady(true);
+            ssiTxWritten_ = false;
+            args.curRemaining = maxHalfSteps;
+        }
+    }
+    return true;
+#else
+    int i = 0;
+    while (i < numHalfSamples) {
+        if (i > 0) {
+            if (rxIn != nullptr) setSsiRx(rxIn[i]);
+            setSsiTxReady(true);
+            ssiTxWritten_ = false;
+        }
+        txOut[i] = 0;
+        runUntilSsiTx(maxHalfSteps, txOut[i]);
+        ++i;
+    }
+    return true;
 #endif
 }
 
@@ -3865,23 +4860,38 @@ bool Dsp56002::runUntilSsiTx(int maxSteps, int32_t& outSample24) {
 
         bool canBeLa[512]{};
         bool skipExt[512]{};
+        uint16_t loopStart[512];
+        int li = 0;
+        while (li < 512) {
+            loopStart[li] = 0xFFFFu;
+            ++li;
+        }
         int scan = 0;
         while (scan < 511) {
-            const uint32_t raw = p[scan] & 0xFFFFFFu;
-            if ((raw & 0xFF0000u) == 0x060000u
-                && (raw & 0xFF00F0u) != 0x0600A0u
-                && (raw & 0xFFC0FFu) != 0x06C020u
-                && (raw & 0xFE00E0u) != 0x060020u) {
-                const uint16_t endAddr = uint16_t(p[scan + 1] & 0xFFFFu);
-                if (endAddr < 512u) canBeLa[endAddr] = true;
-            }
-            const OpKind k = dec_[scan].kind;
-            if (k == OP_SXY_EXT || k == OP_JBIT_SSI_SR || k == OP_DO_IMM || k == OP_JBIT_REG) {
-                skipExt[scan + 1] = true;
+            if (!skipExt[scan]) {
+                const uint32_t raw = p[scan] & 0xFFFFFFu;
+                const OpKind k = dec_[scan].kind;
+                if ((raw & 0xFF0000u) == 0x060000u
+                    && (raw & 0xFF00F0u) != 0x0600A0u
+                    && (raw & 0xFFC0FFu) != 0x06C020u
+                    && (raw & 0xFE00E0u) != 0x060020u) {
+                    const uint16_t endAddr = uint16_t(p[scan + 1] & 0xFFFFu);
+                    if (endAddr < 512u) {
+                        canBeLa[endAddr] = true;
+                        const bool uniqueDo = (k == OP_DO_IMM) && (scan + 2 < 512) && (loopStart[endAddr] == 0xFFFFu);
+                        loopStart[endAddr] = uniqueDo ? uint16_t(scan + 2) : 0xFFFEu;
+                    }
+                }
+                if (k == OP_SXY_EXT || k == OP_JBIT_SSI_SR || k == OP_DO_IMM || k == OP_JBIT_REG) {
+                    skipExt[scan + 1] = true;
+                }
             }
             ++scan;
         }
-        if ((sr_ & SR_LF) != 0u && la_ < 512u) canBeLa[la_] = true;
+        if ((sr_ & SR_LF) != 0u && la_ < 512u) {
+            canBeLa[la_] = true;
+            if (loopStart[la_] != ssh_[sp_]) loopStart[la_] = 0xFFFEu;
+        }
 
         int initSlot = 0;
         while (initSlot < 512) {
@@ -3890,96 +4900,164 @@ bool Dsp56002::runUntilSsiTx(int maxSteps, int32_t& outSample24) {
             ++initSlot;
         }
 
-        uint8_t live = kLiveAll;
-        int i = 512;
-        while (i > 0) {
-            --i;
-            if (skipExt[i]) {
-                live = kLiveAll;
-                continue;
-            }
-            if (canBeLa[i]) live = kLiveAll;
-            const OpKind k = dec_[i].kind;
-            if (k == OP_BTST_AA) {
-                live = uint8_t(live & ~kLiveC);
-                continue;
-            }
-            if (k == OP_MOVEC_AA_M || (k == OP_MOVEC_IMM && dec_[i].f0 <= 0x27u)) continue;
-            if (k == OP_TCC) {
-                live = uint8_t(live | kCondLive[dec_[i].f0 & 7u]);
-                continue;
-            }
-            const bool isParallel = (k == OP_NOP) || (k >= OP_ALU_ONLY && k <= OP_SXY_EXT);
-            if (!isParallel) {
-                live = kLiveAll;
-                continue;
-            }
-            const uint8_t b = dec_[i].alu;
-            if (b == 0u) continue;
-            const uint8_t needBasic = uint8_t(((live & kLiveNzv) ? 1u : 0u) | ((live & kLiveUe) ? 2u : 0u));
-            const uint8_t needFull = uint8_t(((live & (kLiveC | kLiveNzv)) ? 1u : 0u) | ((live & kLiveUe) ? 2u : 0u));
-            if (b & 0x80u) {
-                dec_[i].needCcr = needBasic;
-                live = uint8_t(live & ~(kLiveNzv | kLiveUe));
-                continue;
-            }
-            if (b & 0x40u) {
-                const uint8_t op3 = uint8_t(b & 7u);
-                if (op3 == 1u) continue;
-                if (op3 == 0u || op3 == 4u || op3 == 5u || op3 == 7u) {
-                    dec_[i].needCcr = needFull;
-                    live = 0u;
+        uint8_t curLiveIn[512]{};
+        bool changed = true;
+        int pass = 0;
+        while (changed && pass < 24) {
+            changed = false;
+            ++pass;
+            int i = 512;
+            while (i > 0) {
+                --i;
+                if (skipExt[i]) {
+                    if (curLiveIn[i] != kLiveAll) {
+                        curLiveIn[i] = kLiveAll;
+                        changed = true;
+                    }
                     continue;
                 }
-                live = kLiveAll;
-                continue;
+                uint8_t liveOut = (i + 1 < 512) ? curLiveIn[i + 1] : kLiveAll;
+                if (canBeLa[i]) {
+                    const uint16_t ls = loopStart[i];
+                    liveOut = uint8_t(liveOut | ((ls < 512u) ? curLiveIn[ls] : kLiveAll));
+                }
+                const OpKind k = dec_[i].kind;
+                uint8_t newIn = kLiveAll;
+                bool handled = false;
+                if (!handled && k == OP_JMP_IMM12 && !canBeLa[i]) {
+                    const uint16_t tgt = uint16_t(dec_[i].f1) | (uint16_t(dec_[i].f2) << 8);
+                    newIn = (tgt < 512u) ? curLiveIn[tgt] : kLiveAll;
+                    handled = true;
+                }
+                if (!handled && k == OP_JCC_IMM12 && !canBeLa[i]) {
+                    const uint16_t tgt = uint16_t(dec_[i].f1) | (uint16_t(dec_[i].f2) << 8);
+                    const uint8_t tLive = (tgt < 512u) ? curLiveIn[tgt] : kLiveAll;
+                    newIn = uint8_t(liveOut | tLive | kCondLive[dec_[i].f0 & 7u]);
+                    handled = true;
+                }
+                if (!handled && (k == OP_JBIT_SSI_SR || k == OP_JBIT_REG) && !canBeLa[i] && i + 1 < 512) {
+                    const uint16_t tgt = uint16_t(p[i + 1] & 0xFFFFu);
+                    const uint8_t tLive = (tgt < 512u) ? curLiveIn[tgt] : kLiveAll;
+                    const uint8_t fLive = (i + 2 < 512) ? curLiveIn[i + 2] : kLiveAll;
+                    newIn = uint8_t(fLive | tLive);
+                    handled = true;
+                }
+                if (!handled && k == OP_DO_IMM && !canBeLa[i] && i + 2 < 512) {
+                    newIn = curLiveIn[i + 2];
+                    handled = true;
+                }
+                if (!handled && (k == OP_MOVEP_SSI_TX || k == OP_MOVEP_SSI_RX
+                              || k == OP_MOVEC_AA_M || (k == OP_MOVEC_IMM && dec_[i].f0 <= 0x27u)
+                              || (k == OP_ANDI_ORI && dec_[i].f0 == 2u))) {
+                    newIn = liveOut;
+                    handled = true;
+                }
+                if (!handled && k == OP_BTST_AA) {
+                    newIn = uint8_t(liveOut & ~kLiveC);
+                    handled = true;
+                }
+                if (!handled && k == OP_TCC) {
+                    newIn = uint8_t(liveOut | kCondLive[dec_[i].f0 & 7u]);
+                    handled = true;
+                }
+                const bool isParallel = (k == OP_NOP) || (k >= OP_ALU_ONLY && k <= OP_SXY_EXT);
+                if (!handled && isParallel) {
+                    if (k == OP_SXY_EXT) {
+                        liveOut = (!canBeLa[i] && i + 2 < 512) ? curLiveIn[i + 2] : kLiveAll;
+                    }
+                    const uint8_t b = dec_[i].alu;
+                    if (b == 0u) {
+                        newIn = liveOut;
+                        handled = true;
+                    }
+                    const uint8_t needBasic = uint8_t(((liveOut & kLiveNzv) ? 1u : 0u) | ((liveOut & kLiveUe) ? 2u : 0u));
+                    const uint8_t needFull = uint8_t(((liveOut & (kLiveC | kLiveNzv)) ? 1u : 0u) | ((liveOut & kLiveUe) ? 2u : 0u));
+                    if (!handled && (b & 0x80u) != 0u) {
+                        dec_[i].needCcr = needBasic;
+                        newIn = uint8_t(liveOut & ~(kLiveNzv | kLiveUe));
+                        handled = true;
+                    }
+                    if (!handled && (b & 0x40u) != 0u) {
+                        const uint8_t op3 = uint8_t(b & 7u);
+                        if (op3 == 1u) {
+                            newIn = liveOut;
+                            handled = true;
+                        }
+                        if (op3 == 0u || op3 == 4u || op3 == 5u || op3 == 7u) {
+                            dec_[i].needCcr = needFull;
+                            newIn = 0u;
+                            handled = true;
+                        }
+                    }
+                    if (!handled && (b & 0xC0u) == 0u) {
+                        const uint8_t op6 = uint8_t(b & 0x37u);
+                        if (op6 == 0x01u) {
+                            newIn = liveOut;
+                            handled = true;
+                        }
+                        if (op6 == 0x03u || op6 == 0x11u || op6 == 0x13u || op6 == 0x26u) {
+                            dec_[i].needCcr = needBasic;
+                            newIn = uint8_t(liveOut & ~(kLiveNzv | kLiveUe));
+                            handled = true;
+                        }
+                        if (op6 == 0x02u || op6 == 0x05u || op6 == 0x06u || op6 == 0x07u
+                            || op6 == 0x10u || op6 == 0x12u || op6 == 0x14u || op6 == 0x16u
+                            || op6 == 0x20u || op6 == 0x22u || op6 == 0x24u
+                            || op6 == 0x30u || op6 == 0x32u || op6 == 0x34u || op6 == 0x36u) {
+                            dec_[i].needCcr = needFull;
+                            newIn = 0u;
+                            handled = true;
+                        }
+                        if (op6 == 0x21u || op6 == 0x25u || op6 == 0x31u || op6 == 0x35u) {
+                            dec_[i].needCcr = needFull;
+                            newIn = kLiveC;
+                            handled = true;
+                        }
+                    }
+                }
+                if (newIn != curLiveIn[i]) {
+                    curLiveIn[i] = newIn;
+                    changed = true;
+                }
             }
-            const uint8_t op6 = uint8_t(b & 0x37u);
-            if (op6 == 0x01u) continue;
-            if (op6 == 0x03u || op6 == 0x11u || op6 == 0x13u || op6 == 0x26u) {
-                dec_[i].needCcr = needBasic;
-                live = uint8_t(live & ~(kLiveNzv | kLiveUe));
-                continue;
-            }
-            if (op6 == 0x02u || op6 == 0x05u || op6 == 0x06u || op6 == 0x07u
-                || op6 == 0x10u || op6 == 0x12u || op6 == 0x14u || op6 == 0x16u
-                || op6 == 0x20u || op6 == 0x22u || op6 == 0x24u
-                || op6 == 0x30u || op6 == 0x32u || op6 == 0x34u || op6 == 0x36u) {
-                dec_[i].needCcr = needFull;
-                live = 0u;
-                continue;
-            }
-            if (op6 == 0x21u || op6 == 0x25u || op6 == 0x31u || op6 == 0x35u) {
-                dec_[i].needCcr = needFull;
-                live = kLiveC;
-                continue;
-            }
-            live = kLiveAll;
         }
-        compileJit(canBeLa);
+        if (changed) {
+            int k = 0;
+            while (k < 512) {
+                dec_[k].needCcr = 3u;
+                curLiveIn[k] = kLiveAll;
+                ++k;
+            }
+        }
+        compileJit(canBeLa, curLiveIn);
         handlersBound_ = true;
     };
     if (NL1_UNLIKELY(!handlersBound_)) bindHandlers();
 
     const bool forceCcr = NL1_UNLIKELY(maxSteps < 32);
 #if defined(NL1_DSP_JIT_X64)
-    while (jitFn_ != nullptr && !forceCcr && !repActive_ && pc_ < 512u && steps < maxSteps) {
-        if (NL1_UNLIKELY((sr_ & SR_LF) != 0u && la_ < 512u && !jitLa_[la_])) {
-            bindHandlers();
-            if (jitFn_ == nullptr) break;
+    if (!forceCcr) {
+        JitBatchArgs args{ nullptr, &outSample24, maxSteps, 1, 0, 0, maxSteps, 0 };
+        while (jitFn_ != nullptr && args.curRemaining >= 32 && !repActive_ && pc_ < 512u && jitBlockHead_[pc_] != 0u) {
+            if (NL1_UNLIKELY(((sr_ & SR_LF) != 0u && la_ < 512u && !jitLa_[la_])
+                             || (((sr_ & (SR_S0 | SR_S1)) != 0u) && jitNoScaling_))) {
+                bindHandlers();
+                if (jitFn_ == nullptr || jitBlockHead_[pc_] == 0u) break;
+            }
+            args.ssiEmitted = 0;
+            jitFn_(this, &args);
+            steps = args.totalSteps;
+            if (args.ssiEmitted != 0) {
+                totalInstructions_ += uint64_t(steps);
+                return true;
+            }
+            if (steps >= maxSteps) {
+                totalInstructions_ += uint64_t(steps);
+                outSample24 = 0;
+                return false;
+            }
+            if (NL1_UNLIKELY(!handlersBound_)) bindHandlers();
         }
-        const int jr = jitFn_(this, maxSteps - steps, &outSample24);
-        steps += (jr & 0x3FFFFFFF);
-        if ((jr & 0x40000000) != 0) {
-            totalInstructions_ += uint64_t(steps);
-            return true;
-        }
-        if (steps >= maxSteps) {
-            totalInstructions_ += uint64_t(steps);
-            outSample24 = 0;
-            return false;
-        }
-        if (NL1_UNLIKELY(!handlersBound_)) bindHandlers();
     }
 #endif
     const DecodedOp* __restrict const decBase = dec_;
@@ -4887,7 +5965,7 @@ L_OP_MOVEC_IMM: {
     writeReg6(d.f0, d.f1);
     reloadRegs();
     laStop = (rSr & SR_LF) ? uint32_t(la_) : 0x10000u;
-    if (d.f0 == 0x3Eu) handlersBound_ = false;
+    if (d.f0 == 0x3Eu) invalidateJitBindings();
     if (NL1_UNLIKELY(!handlersBound_)) bindHandlers();
     if (NL1_UNLIKELY(rPc - 1u == laStop)) goto L_DO_END;
     if (NL1_UNLIKELY(steps >= maxSteps)) goto L_EXIT;

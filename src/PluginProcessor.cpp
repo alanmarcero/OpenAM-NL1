@@ -1172,6 +1172,7 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
     }
 
     const auto prevRt = rtSettingsAudio_;
+    const bool hadIncomingMidi = !midiMessages.isEmpty();
     rtSettingsAudio_ = rtSettingsBuf_.read();
     // A note-off after a channel filter or scale lock change would miss its note
     if (rtSettingsAudio_.midiChannelFilter != prevRt.midiChannelFilter
@@ -1236,7 +1237,10 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
                     auto* j = static_cast<Board1Job*>(p);
                     j->board->renderAudio(j->dstL, j->dstR, j->frames);
                 };
-                const int workerSlot = (step >= 16) ? DualBoardPool::instance().tryDispatch(runB1, &job) : -1;
+                int workerSlot = -1;
+                if (step >= 256) {
+                    workerSlot = DualBoardPool::instance().tryDispatch(runB1, &job);
+                }
                 board_->renderAudio(segL, segR, step);
                 DualBoardPool::instance().completeOrSteal(workerSlot, runB1, &job);
 
@@ -1421,8 +1425,9 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
     const float cpuNow = float(std::clamp((elapsedMs / std::max(0.05, budgetMs)) * 100.0, 0.0, 100.0));
     cpuLoadPct_.store(cpuLoadPct_.load(std::memory_order_relaxed) * 0.85f + cpuNow * 0.15f, std::memory_order_relaxed);
     scopePublishAccum_ += numSamples;
-
-    publishUiSnapshot();
+    if (scopePublishAccum_ >= 512 || hadIncomingMidi || uiShadowDirty_.load(std::memory_order_relaxed)) {
+        publishUiSnapshot();
+    }
 }
 
 void OpenAmNl1Processor::processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) {

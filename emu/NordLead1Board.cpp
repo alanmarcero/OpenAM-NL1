@@ -39,6 +39,7 @@ NordLead1Board::NordLead1Board()
     adcRaw_[ADC_GAIN]         = 220;
     adcRaw_[ADC_FILT_FREQ]    = 200;
     adcRaw_[ADC_FILT_RES]     = 0;
+    dsp_[0].setJitDonor(&dsp_[1]);
     updateReconFilter();
 }
 
@@ -70,6 +71,8 @@ NordLead1Board::NordLead1Board(const NordLead1Board& other)
     std::memcpy(dspRunBlock_, other.dspRunBlock_, sizeof(dspRunBlock_));
     std::memcpy(dspIdleL_, other.dspIdleL_, sizeof(dspIdleL_));
     std::memcpy(dspIdleR_, other.dspIdleR_, sizeof(dspIdleR_));
+    std::memcpy(nativeBatchL_, other.nativeBatchL_, sizeof(nativeBatchL_));
+    std::memcpy(nativeBatchR_, other.nativeBatchR_, sizeof(nativeBatchR_));
     reconActive_ = other.reconActive_;
     reconMonoSynced_ = other.reconMonoSynced_;
     reconPrevL24_ = other.reconPrevL24_;
@@ -92,6 +95,7 @@ NordLead1Board::NordLead1Board(const NordLead1Board& other)
     bus.write16 = &NordLead1Board::busWrite16;
     bus.write32 = &NordLead1Board::busWrite32;
     cpu_.setBus(bus);
+    dsp_[0].setJitDonor(&dsp_[1]);
 }
 
 bool NordLead1Board::loadRom(const uint8_t* data, size_t size) {
@@ -173,6 +177,8 @@ void NordLead1Board::reset() {
     }
     std::memset(histL_, 0, sizeof(histL_));
     std::memset(histR_, 0, sizeof(histR_));
+    std::memset(nativeBatchL_, 0, sizeof(nativeBatchL_));
+    std::memset(nativeBatchR_, 0, sizeof(nativeBatchR_));
     for (int i = 0; i < kReconSections; ++i) recon_[i].reset();
     reconMonoSynced_ = true;
     reconPrevL24_ = 0x7FFFFFFF;
@@ -679,31 +685,35 @@ void NordLead1Board::stepCpuCycles(double cyclesToRun) {
 
     while (cpuCycleAccum_ >= 1.0) {
         cpuTimingDirty_ = false;
-        int burst = int(cpuCycleAccum_);
-        if (burst > 1) {
-            if (pendingKeyTravelCount_ > 0) {
-                const int distKey = std::max(1, int(std::ceil(cyclesPerKeybed - pitCycleAccum_)));
-                burst = std::min(burst, distKey);
-            }
-            const uint32_t pitm0 = simPitr_ & 0xFFu;
-            if (pitm0 != 0u) {
-                const double cpp0 = double(pitm0) * ((simPitr_ & 0x0100u) ? 512.0 : 1.0) * 2048.0;
-                const int distPit = std::max(1, int(std::ceil(cpp0 - pitIrqCycleAccum_)));
-                burst = std::min(burst, distPit);
-            }
-            const bool sciRxOn = ((sciSccr1_ & 0x0004u) != 0u) && ((sciSccr0_ & 0x1FFFu) != 0u);
-            if (sciRxOn && sciRxFull_ && (sciSccr1_ & 0x0020u) != 0u)
-                burst = 1;
-            if (sciRxOn && !sciRxFull_ && midiInHead_ != midiInTail_) {
-                const double cpmb = 320.0 * double(sciSccr0_ & 0x1FFFu);
-                const int distMidi = (midiRxCyclesAccum_ >= cpmb)
-                    ? 1
-                    : std::max(1, int(std::ceil(cpmb - midiRxCyclesAccum_)));
-                burst = std::min(burst, distMidi);
-            }
+        int eventLimit = 0x3FFFFFFF;
+        if (pendingKeyTravelCount_ > 0) {
+            const int remKey = int(std::ceil(cyclesPerKeybed - pitCycleAccum_));
+            const int distKey = (remKey > 1) ? remKey : 1;
+            eventLimit = std::min(eventLimit, distKey);
         }
-
-        const int c = (burst > 1) ? cpu_.stepBatch(burst, &cpuTimingDirty_) : cpu_.step();
+        const uint32_t pitm0 = simPitr_ & 0xFFu;
+        if (pitm0 != 0u) {
+            const double cpp0 = double(pitm0) * ((simPitr_ & 0x0100u) ? 512.0 : 1.0) * 2048.0;
+            const int remPit = int(std::ceil(cpp0 - pitIrqCycleAccum_));
+            const int distPit = (remPit > 1) ? remPit : 1;
+            eventLimit = std::min(eventLimit, distPit);
+        }
+        const bool sciRxOn = ((sciSccr1_ & 0x0004u) != 0u) && ((sciSccr0_ & 0x1FFFu) != 0u);
+        if (sciRxOn && sciRxFull_ && (sciSccr1_ & 0x0020u) != 0u)
+            eventLimit = 1;
+        if (sciRxOn && !sciRxFull_ && midiInHead_ != midiInTail_) {
+            const double cpmb = 320.0 * double(sciSccr0_ & 0x1FFFu);
+            int distMidi = 1;
+            if (midiRxCyclesAccum_ < cpmb) {
+                const int remMidi = int(std::ceil(cpmb - midiRxCyclesAccum_));
+                distMidi = (remMidi > 1) ? remMidi : 1;
+            }
+            eventLimit = std::min(eventLimit, distMidi);
+        }
+        const int burst = std::min(int(cpuCycleAccum_), eventLimit);
+        int c = 0;
+        if (burst > 1) c = cpu_.stepBatch(burst, &cpuTimingDirty_);
+        if (burst <= 1) c = cpu_.step();
         cpuCycleAccum_ -= double(c);
         pitCycleAccum_ += double(c);
         if ((sciSccr1_ & 0x0004u) != 0u)
@@ -772,86 +782,122 @@ void NordLead1Board::stepNativeSample(int32_t& outLeft24, int32_t& outRight24) {
         return;
     }
 
-    // Advance MC68331 in batches of 4 native DSP samples (24,576 Hz = 6x finer than 4096 Hz PIT)
     const uint32_t frameIdx = cpuSubCounter_++;
-    if ((frameIdx & 3u) == 0u) {
-        const double cpuCyclesPerBatch = (kCpuClockHz / nativeDspRateHz_) * 4.0;
-        stepCpuCycles(cpuCyclesPerBatch);
+    if ((frameIdx & 3u) != 0u) {
+        outLeft24 = nativeBatchL_[frameIdx & 3u];
+        outRight24 = nativeBatchR_[frameIdx & 3u];
+        return;
+    }
 
-        // Decide per-DSP active vs passthrough on 4-sample DO #4 boundaries right after HI08 updates.
-        // Silent DSPs run a staggered 4-of-128 sample heartbeat and wake on sample 0 of any voice write.
-        static constexpr uint32_t kHeartbeatSlot[3] = { 0u, 10u, 21u };
-        const uint32_t block32 = (frameIdx >> 2) & 31u;
-        for (int i = 0; i < 3; ++i) {
-            dspRunBlock_[i] = !dsp_[i].canSkipWhenIdle()
-                           || (dsp_[i].idleHoldoffSamples() > 0u)
-                           || (block32 == kHeartbeatSlot[i]);
-        }
+    // Advance MC68331 in batches of 4 native DSP samples (24,576 Hz = 6x finer than 4096 Hz PIT)
+    const double cpuCyclesPerBatch = (kCpuClockHz / nativeDspRateHz_) * 4.0;
+    stepCpuCycles(cpuCyclesPerBatch);
+
+    static constexpr uint32_t kHeartbeatSlot[3] = { 0u, 10u, 21u };
+    const uint32_t block32 = (frameIdx >> 2) & 31u;
+    int chip = 0;
+    while (chip < 3) {
+        dspRunBlock_[chip] = !dsp_[chip].canSkipWhenIdle()
+                          || (dsp_[chip].idleHoldoffSamples() > 0u)
+                          || (block32 == kHeartbeatSlot[chip]);
+        ++chip;
     }
 
     constexpr int kMaxHalfSteps = 420;
     const int masterIdx = expansion12Voice_ ? 2 : 0;
     const bool stereoMode = (dsp_[masterIdx].readP(0x0057) == 0x08CE2Fu);
+    const int halfCount = stereoMode ? 8 : 4;
 
-    auto runMasterSample = [&](int idx, int32_t& outL, int32_t& outR) {
+    auto runMasterBatch4 = [&](int idx, int32_t outHalf[8]) {
         auto& d = dsp_[idx];
         if (!d.isRunning()) {
-            outL = outR = 0;
+            std::memset(outHalf, 0, sizeof(int32_t) * 8);
             return;
         }
         if (!dspRunBlock_[idx]) {
-            outL = dspIdleL_[idx];
-            outR = dspIdleR_[idx];
+            int s = 0;
+            while (s < 4) {
+                outHalf[s * 2] = dspIdleL_[idx];
+                outHalf[s * 2 + 1] = dspIdleR_[idx];
+                ++s;
+            }
             return;
         }
-        d.setSsiTxReady(true);
-        d.runUntilSsiTx(kMaxHalfSteps, outL);
-        outR = outL;
-        if (stereoMode) {
-            d.setSsiTxReady(true);
-            d.runUntilSsiTx(kMaxHalfSteps, outR);
+        int32_t rawOut[8]{};
+        d.runHalfSampleBatch(kMaxHalfSteps, nullptr, rawOut, halfCount);
+        const bool active = d.hasActiveVoices();
+        int s = 0;
+        while (s < 4) {
+            const int32_t outL = stereoMode ? rawOut[s * 2] : rawOut[s];
+            const int32_t outR = stereoMode ? rawOut[s * 2 + 1] : outL;
+            outHalf[s * 2] = outL;
+            outHalf[s * 2 + 1] = outR;
+            const bool changed = active || outL != dspIdleL_[idx] || outR != dspIdleR_[idx];
+            if (changed) {
+                dspIdleL_[idx] = outL;
+                dspIdleR_[idx] = outR;
+                d.resetIdleHoldoff();
+            }
+            if (!changed)
+                d.decrementIdleHoldoff();
+            ++s;
         }
-        if (d.hasActiveVoices() || outL != dspIdleL_[idx] || outR != dspIdleR_[idx]) {
-            dspIdleL_[idx] = outL;
-            dspIdleR_[idx] = outR;
-            d.resetIdleHoldoff();
-            return;
-        }
-        d.decrementIdleHoldoff();
     };
 
-    auto runChainSample = [&](int idx, int32_t inL, int32_t inR, int32_t& outL, int32_t& outR) {
+    auto runChainBatch4 = [&](int idx, const int32_t inHalf[8], int32_t outHalf[8]) {
         auto& d = dsp_[idx];
         if (!d.isRunning() || !dspRunBlock_[idx]) {
-            outL = inL;
-            outR = inR;
+            std::memcpy(outHalf, inHalf, sizeof(int32_t) * 8);
             return;
         }
-        d.setSsiRx(inL);
-        d.setSsiTxReady(true);
-        d.runUntilSsiTx(kMaxHalfSteps, outL);
-        outR = outL;
-        if (stereoMode) {
-            d.setSsiRx(inR);
-            d.setSsiTxReady(true);
-            d.runUntilSsiTx(kMaxHalfSteps, outR);
+        int32_t rxBuf[8]{};
+        if (stereoMode) std::memcpy(rxBuf, inHalf, sizeof(int32_t) * 8);
+        if (!stereoMode) {
+            int s = 0;
+            while (s < 4) {
+                rxBuf[s] = inHalf[s * 2];
+                ++s;
+            }
         }
-        if (d.hasActiveVoices() || outL != inL || outR != inR) {
-            d.resetIdleHoldoff();
-            return;
+        int32_t rawOut[8]{};
+        d.runHalfSampleBatch(kMaxHalfSteps, rxBuf, rawOut, halfCount);
+        const bool active = d.hasActiveVoices();
+        int s = 0;
+        while (s < 4) {
+            const int32_t inL = inHalf[s * 2];
+            const int32_t inR = inHalf[s * 2 + 1];
+            const int32_t outL = stereoMode ? rawOut[s * 2] : rawOut[s];
+            const int32_t outR = stereoMode ? rawOut[s * 2 + 1] : outL;
+            outHalf[s * 2] = outL;
+            outHalf[s * 2 + 1] = outR;
+            const bool changed = active || outL != inL || outR != inR;
+            if (changed)
+                d.resetIdleHoldoff();
+            if (!changed)
+                d.decrementIdleHoldoff();
+            ++s;
         }
-        d.decrementIdleHoldoff();
     };
 
+    int32_t finalHalf[8]{};
     if (!expansion12Voice_) {
-        runMasterSample(0, outLeft24, outRight24);
-        return;
+        runMasterBatch4(0, finalHalf);
     }
-
-    int32_t s2L = 0, s2R = 0, s1L = 0, s1R = 0;
-    runMasterSample(2, s2L, s2R);
-    runChainSample(1, s2L, s2R, s1L, s1R);
-    runChainSample(0, s1L, s1R, outLeft24, outRight24);
+    if (expansion12Voice_) {
+        int32_t s2Half[8]{};
+        int32_t s1Half[8]{};
+        runMasterBatch4(2, s2Half);
+        runChainBatch4(1, s2Half, s1Half);
+        runChainBatch4(0, s1Half, finalHalf);
+    }
+    int s = 0;
+    while (s < 4) {
+        nativeBatchL_[s] = finalHalf[s * 2];
+        nativeBatchR_[s] = finalHalf[s * 2 + 1];
+        ++s;
+    }
+    outLeft24 = nativeBatchL_[0];
+    outRight24 = nativeBatchR_[0];
 }
 
 void NordLead1Board::advanceMs(double ms) {

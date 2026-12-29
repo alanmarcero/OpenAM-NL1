@@ -1,5 +1,8 @@
 # OpenAM-NL1 changes
 
+## 1.5.0
+- Reduced 24-voice dual-board CPU load by batching 4-sample `DSP56002` blocks inside a shared `CHAIN` x86_64 JIT image, unpacking `X0`/`X1`/`Y0` and `R3`/`R6` into dedicated registers with constant-base modulo AGU updates and direct internal X-RAM addressing, fusing `CMP`/`MAC` + branchless `Tcc` flag pairs, inlining `MC68331` EA/ALU helpers with O(1) sub-step cooperative-scheduler idle fast-forwarding, and running sub-256-sample dual-board blocks sequentially on a warm core without spin-wait or kernel wakeup overhead.
+
 ## 1.4.12
 - Added a clean-room x86_64 native basic-block JIT compiler for the 512-word internal `DSP56002` P-RAM (with POSIX W^X / macOS `MAP_JIT` executable page support and computed-goto fallback), branchless modulo AGU updates (`(Rn)+`, `(Rn)-`, `(Rn)+-Nn`), backward `Tcc` and `U`/`E` CCR liveness analysis, unaliased reconstruction filter state in `renderAudio()`, and event-driven `DualBoardPool` inter-block worker parking without 4 ms busy-spinning, cutting 24-voice real-time CPU demand by over 3x with bit-exact audio output and zero added plugin latency.
 

@@ -6,6 +6,14 @@
 #include <cstdlib>
 #endif
 
+#if defined(__clang__) || defined(__GNUC__)
+#define NL1_CPU_INLINE __attribute__((always_inline)) inline
+#elif defined(_MSC_VER)
+#define NL1_CPU_INLINE __forceinline
+#else
+#define NL1_CPU_INLINE inline
+#endif
+
 namespace nl1 {
 
 // Motorola MC68331 (CPU32 / 68000+68020-subset) 32-bit Microcontroller Core
@@ -70,7 +78,25 @@ public:
     bool stopped = false;
 
 private:
+    struct IdleStep {
+        uint32_t pc;
+        uint16_t a4RelA3;
+        int8_t spOff;
+        int8_t d7Val;
+        uint8_t loadsD0;
+        uint8_t clearsX;
+        uint8_t ccr4;
+        uint8_t cyc;
+        uint8_t pre3Cyc;
+        uint8_t atomicCyc;
+    };
     Bus bus_{};
+    int idleCalibCycles_[16]{};
+    int idleCalibIns_[16]{};
+    IdleStep idleSteps_[16][64]{};
+    bool idleSigVerified_ = false;
+    uint8_t idleLastMask_ = 0xFFu;
+    uint8_t idleLastStep_ = 0u;
 
     static inline uint16_t loadBe16(const uint8_t* p) noexcept {
 #if defined(__clang__) || defined(__GNUC__)
@@ -162,13 +188,18 @@ private:
     inline void w8(uint32_t addr, uint8_t v) {
         const uint32_t a = addr & 0x00FFFFFFu;
         const uint32_t ro = a - bus_.fastRamBase;
-        if (ro < bus_.fastRamSize) { bus_.fastRam[ro] = v; return; }
+        if (ro < bus_.fastRamSize) {
+            if ((ro - 0x0520u) <= 0xE8u) idleSigVerified_ = false;
+            bus_.fastRam[ro] = v;
+            return;
+        }
         bus_.write8(bus_.ctx, a, v);
     }
     inline void w16(uint32_t addr, uint16_t v) {
         const uint32_t a = addr & 0x00FFFFFFu;
         const uint32_t ro = a - bus_.fastRamBase;
         if (ro + 1u < bus_.fastRamSize) {
+            if ((ro - 0x0520u) <= 0xE8u) idleSigVerified_ = false;
             storeBe16(bus_.fastRam + ro, v);
             return;
         }
@@ -178,6 +209,7 @@ private:
         const uint32_t a = addr & 0x00FFFFFFu;
         const uint32_t ro = a - bus_.fastRamBase;
         if (ro + 3u < bus_.fastRamSize) {
+            if ((ro - 0x0520u) <= 0xE8u) idleSigVerified_ = false;
             storeBe32(bus_.fastRam + ro, v);
             return;
         }
@@ -209,7 +241,7 @@ private:
     inline void setCCR(uint8_t ccr) { sr = uint16_t((sr & 0xFF00u) | (ccr & 0x1Fu)); }
     inline uint8_t iplMask() const { return uint8_t((sr >> 8) & 7); }
 
-    bool testCond(uint8_t cc) const;
+    NL1_CPU_INLINE bool testCond(uint8_t cc) const;
     void push16(uint16_t v);
     void push32(uint32_t v);
     uint16_t pop16();
@@ -228,15 +260,15 @@ private:
     };
 
     uint32_t calcIndexedExtension(uint32_t baseAddr);
-    EA resolveEA(uint8_t mode, uint8_t reg, Size sz);
-    uint32_t readEA(const EA& ea, Size sz);
-    void writeEA(const EA& ea, Size sz, uint32_t val);
+    NL1_CPU_INLINE EA resolveEA(uint8_t mode, uint8_t reg, Size sz);
+    NL1_CPU_INLINE uint32_t readEA(const EA& ea, Size sz);
+    NL1_CPU_INLINE void writeEA(const EA& ea, Size sz, uint32_t val);
 
     // ALU helpers with exact 68000 flag semantics
-    void setFlagsLogic(uint32_t val, Size sz);
-    uint32_t doAdd(uint32_t src, uint32_t dst, Size sz, bool withX = false, bool setX = true);
-    uint32_t doSub(uint32_t src, uint32_t dst, Size sz, bool withX = false, bool setX = true);
-    void doCmp(uint32_t src, uint32_t dst, Size sz);
+    NL1_CPU_INLINE void setFlagsLogic(uint32_t val, Size sz);
+    NL1_CPU_INLINE uint32_t doAdd(uint32_t src, uint32_t dst, Size sz, bool withX = false, bool setX = true);
+    NL1_CPU_INLINE uint32_t doSub(uint32_t src, uint32_t dst, Size sz, bool withX = false, bool setX = true);
+    NL1_CPU_INLINE void doCmp(uint32_t src, uint32_t dst, Size sz);
 };
 
 } // namespace nl1

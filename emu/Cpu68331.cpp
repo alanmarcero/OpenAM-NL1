@@ -27,6 +27,12 @@ void Cpu68331::reset() {
     lastIllegalOp = 0;
     totalCycles = 0;
     totalInstructions = 0;
+    std::memset(idleCalibCycles_, 0, sizeof(idleCalibCycles_));
+    std::memset(idleCalibIns_, 0, sizeof(idleCalibIns_));
+    std::memset(idleSteps_, 0, sizeof(idleSteps_));
+    idleSigVerified_ = false;
+    idleLastMask_ = 0xFFu;
+    idleLastStep_ = 0u;
 
     ssp = r32(0x000000);
     a[7] = ssp;
@@ -48,7 +54,7 @@ void Cpu68331::setSR(uint16_t newSr) {
     sr = newSr & 0xA71Fu;
 }
 
-bool Cpu68331::testCond(uint8_t cc) const {
+NL1_CPU_INLINE bool Cpu68331::testCond(uint8_t cc) const {
     const bool c = (sr & SR_C) != 0;
     const bool v = (sr & SR_V) != 0;
     const bool z = (sr & SR_Z) != 0;
@@ -164,7 +170,7 @@ uint32_t Cpu68331::calcIndexedExtension(uint32_t baseAddr) {
     }
 }
 
-Cpu68331::EA Cpu68331::resolveEA(uint8_t mode, uint8_t reg, Size sz) {
+NL1_CPU_INLINE Cpu68331::EA Cpu68331::resolveEA(uint8_t mode, uint8_t reg, Size sz) {
     EA ea{};
     const int bytes = int(sz);
     switch (mode & 7u) {
@@ -234,7 +240,7 @@ Cpu68331::EA Cpu68331::resolveEA(uint8_t mode, uint8_t reg, Size sz) {
     return ea;
 }
 
-uint32_t Cpu68331::readEA(const EA& ea, Size sz) {
+NL1_CPU_INLINE uint32_t Cpu68331::readEA(const EA& ea, Size sz) {
     const int bytes = int(sz);
     if (ea.isImm) return ea.immVal & sizeMask(bytes);
     if (ea.isDataReg) return d[ea.reg] & sizeMask(bytes);
@@ -244,7 +250,7 @@ uint32_t Cpu68331::readEA(const EA& ea, Size sz) {
     return r32(ea.addr);
 }
 
-void Cpu68331::writeEA(const EA& ea, Size sz, uint32_t val) {
+NL1_CPU_INLINE void Cpu68331::writeEA(const EA& ea, Size sz, uint32_t val) {
     const int bytes = int(sz);
     if (ea.isDataReg) {
         if (bytes == 1) d[ea.reg] = (d[ea.reg] & 0xFFFFFF00u) | (val & 0xFFu);
@@ -261,7 +267,7 @@ void Cpu68331::writeEA(const EA& ea, Size sz, uint32_t val) {
     else w32(ea.addr, val);
 }
 
-void Cpu68331::setFlagsLogic(uint32_t val, Size sz) {
+NL1_CPU_INLINE void Cpu68331::setFlagsLogic(uint32_t val, Size sz) {
     const int bytes = int(sz);
     const uint32_t m = sizeMask(bytes);
     const uint32_t v = val & m;
@@ -270,7 +276,7 @@ void Cpu68331::setFlagsLogic(uint32_t val, Size sz) {
     if (v & msbMask(bytes)) sr |= SR_N;
 }
 
-uint32_t Cpu68331::doAdd(uint32_t src, uint32_t dst, Size sz, bool withX, bool setX) {
+NL1_CPU_INLINE uint32_t Cpu68331::doAdd(uint32_t src, uint32_t dst, Size sz, bool withX, bool setX) {
     const int bytes = int(sz);
     const uint32_t m = sizeMask(bytes);
     const uint32_t msb = msbMask(bytes);
@@ -301,7 +307,7 @@ uint32_t Cpu68331::doAdd(uint32_t src, uint32_t dst, Size sz, bool withX, bool s
     return res;
 }
 
-uint32_t Cpu68331::doSub(uint32_t src, uint32_t dst, Size sz, bool withX, bool setX) {
+NL1_CPU_INLINE uint32_t Cpu68331::doSub(uint32_t src, uint32_t dst, Size sz, bool withX, bool setX) {
     const int bytes = int(sz);
     const uint32_t m = sizeMask(bytes);
     const uint32_t msb = msbMask(bytes);
@@ -327,7 +333,7 @@ uint32_t Cpu68331::doSub(uint32_t src, uint32_t dst, Size sz, bool withX, bool s
     return res;
 }
 
-void Cpu68331::doCmp(uint32_t src, uint32_t dst, Size sz) {
+NL1_CPU_INLINE void Cpu68331::doCmp(uint32_t src, uint32_t dst, Size sz) {
     (void)doSub(src, dst, sz, false, false);
 }
 
@@ -1197,7 +1203,55 @@ int Cpu68331::step() {
                 if (val & msb) sr |= SR_N;
             } else {
                 bool curX = oldX;
-                for (uint32_t i = 0; i < count; ++i) {
+                bool fastShiftDone = false;
+                const uint32_t bits = uint32_t(int(sz)) * 8u;
+                if (!isMem && type == 1) {
+                    if (isLeft && count < bits) {
+                        outC = ((val >> (bits - count)) & 1u) != 0u;
+                        val = (val << count) & mask;
+                    }
+                    if (isLeft && count == bits) {
+                        outC = (val & 1u) != 0u;
+                        val = 0u;
+                    }
+                    if (isLeft && count > bits) {
+                        outC = false;
+                        val = 0u;
+                    }
+                    if (!isLeft && count < bits) {
+                        outC = ((val >> (count - 1u)) & 1u) != 0u;
+                        val >>= count;
+                    }
+                    if (!isLeft && count == bits) {
+                        outC = (val & msb) != 0u;
+                        val = 0u;
+                    }
+                    if (!isLeft && count > bits) {
+                        outC = false;
+                        val = 0u;
+                    }
+                    curX = outC;
+                    fastShiftDone = true;
+                }
+                if (!isMem && type == 0 && !isLeft) {
+                    const bool neg = (val & msb) != 0u;
+                    if (count < bits) {
+                        int32_t sv = int32_t(val);
+                        if (sz == Size::Byte) sv = int32_t(int8_t(val));
+                        if (sz == Size::Word) sv = int32_t(int16_t(val));
+                        outC = ((uint32_t(sv) >> (count - 1u)) & 1u) != 0u;
+                        val = uint32_t(sv >> count) & mask;
+                    }
+                    if (count >= bits) {
+                        outC = neg;
+                        val = neg ? mask : 0u;
+                    }
+                    curX = outC;
+                    fastShiftDone = true;
+                }
+                uint32_t i = 0u;
+                while (!fastShiftDone && i < count) {
+                    ++i;
                     if (type == 0) { // ASx
                         if (isLeft) {
                             bool prevMsb = (val & msb) != 0;
@@ -1277,13 +1331,193 @@ int Cpu68331::stepBatch(int maxCycles, const bool* abortFlag) {
         return aligned;
     }
     int elapsed = 0;
-    if (abortFlag != nullptr) {
-        while (elapsed < maxCycles && !stopped && !*abortFlag)
-            elapsed += step();
-        return elapsed;
-    }
-    while (elapsed < maxCycles && !stopped)
+    while (elapsed < maxCycles && !stopped && (abortFlag == nullptr || !*abortFlag)) {
+        if (pc >= 0x100526u && pc <= 0x100604u && (sr & SR_T) == 0u
+            && bus_.fastRam != nullptr && bus_.fastRamBase == 0x100000u && bus_.fastRamSize >= 0x40000u
+            && a[4] >= 0x100000u && a[4] <= 0x13B000u && a[7] >= 0x100100u && a[7] <= 0x13FFF0u) {
+            uint8_t* const ram = bus_.fastRam;
+            bool sigMatch = idleSigVerified_;
+            if (!sigMatch) {
+                sigMatch = loadBe32(ram + 0x05F0u) == 0x4A2C39A0u
+                    && loadBe16(ram + 0x05F4u) == 0x6704u
+                    && loadBe32(ram + 0x05FAu) == 0x4EBAFF2Au
+                    && loadBe32(ram + 0x05FEu) == 0x4A6C033Cu
+                    && loadBe16(ram + 0x0602u) == 0x67ECu
+                    && loadBe32(ram + 0x0526u) == 0x48E70110u
+                    && loadBe32(ram + 0x052Au) == 0x7E0047ECu
+                    && loadBe32(ram + 0x052Eu) == 0x07426032u
+                    && loadBe32(ram + 0x0532u) == 0x4A2B0013u
+                    && loadBe32(ram + 0x0536u) == 0x6726202Cu
+                    && loadBe32(ram + 0x053Au) == 0x1A96B0ABu
+                    && loadBe32(ram + 0x053Eu) == 0x000C651Cu
+                    && loadBe32(ram + 0x055Eu) == 0x524747EBu
+                    && loadBe32(ram + 0x0562u) == 0x00140C47u
+                    && loadBe32(ram + 0x0566u) == 0x00046DC8u
+                    && loadBe32(ram + 0x056Au) == 0x4CDF0880u
+                    && loadBe16(ram + 0x056Eu) == 0x4E75u;
+                idleSigVerified_ = sigMatch;
+            }
+            const uint32_t a4Off = a[4] - 0x100000u;
+            if (sigMatch && ram[a4Off + 0x39A0u] == 0u && loadBe16(ram + a4Off + 0x033Cu) == 0u) {
+                const uint32_t tickNow = loadBe32(ram + a4Off + 0x1A96u);
+                uint8_t enabledMask = 0u;
+                bool anyDue = false;
+                uint32_t k = 0u;
+                while (k < 4u) {
+                    const uint32_t eOff = a4Off + 0x0742u + k * 0x14u;
+                    const uint8_t en = ram[eOff + 0x13u];
+                    if (en != 0u) {
+                        enabledMask |= uint8_t(1u << k);
+                        if ((en & 0x80u) != 0u || tickNow >= loadBe32(ram + eOff + 0x0Cu))
+                            anyDue = true;
+                    }
+                    ++k;
+                }
+                if (!anyDue && idleCalibCycles_[enabledMask] == 0 && pc == 0x1005F0u && (maxCycles - elapsed) >= 380) {
+                    const uint64_t c0 = totalCycles;
+                    const uint32_t baseSp = a[7];
+                    IdleStep* const steps = idleSteps_[enabledMask];
+                    int n = 0;
+                    bool ok = true;
+                    while (n < 64 && !stopped && (abortFlag == nullptr || !*abortFlag)) {
+                        const int32_t spDiff = int32_t(a[7]) - int32_t(baseSp);
+                        if (spDiff != 0 && spDiff != -4 && spDiff != -12) {
+                            ok = false;
+                            break;
+                        }
+                        IdleStep& st = steps[n];
+                        st.pc = pc;
+                        st.spOff = int8_t(spDiff);
+                        st.a4RelA3 = (spDiff == -12 && pc != 0x10052Au && pc != 0x10052Cu) ? uint16_t(a[3] - a[4]) : 0u;
+                        st.d7Val = (spDiff == -12 && pc != 0x10052Au) ? int8_t(d[7]) : int8_t(-1);
+                        st.loadsD0 = (pc == 0x100538u) ? 1u : 0u;
+                        st.clearsX = (pc == 0x10055Eu) ? 1u : 0u;
+                        st.ccr4 = uint8_t(sr & 0x0Fu);
+                        st.pre3Cyc = 0u;
+                        st.atomicCyc = 0u;
+                        const int sc = step();
+                        st.cyc = uint8_t(sc);
+                        elapsed += sc;
+                        ++n;
+                        if (pc == 0x1005F0u)
+                            break;
+                    }
+                    if (ok && pc == 0x1005F0u && n > 0 && !stopped && (abortFlag == nullptr || !*abortFlag)) {
+                        int si = 0;
+                        while (si < n) {
+                            if (steps[si].pc == 0x100538u && si + 4 < n) {
+                                const uint8_t p3 = uint8_t(steps[si].cyc + steps[si + 1].cyc + steps[si + 2].cyc);
+                                steps[si].pre3Cyc = p3;
+                                steps[si].atomicCyc = uint8_t(p3 + steps[si + 3].cyc);
+                                steps[si + 1].atomicCyc = 0xFFu;
+                                steps[si + 2].atomicCyc = 0xFFu;
+                                steps[si + 3].atomicCyc = 0xFFu;
+                            }
+                            ++si;
+                        }
+                        idleCalibCycles_[enabledMask] = int(totalCycles - c0);
+                        idleCalibIns_[enabledMask] = n;
+                    }
+                }
+                if (!anyDue && elapsed < maxCycles && idleCalibCycles_[enabledMask] > 0
+                    && !stopped && (abortFlag == nullptr || !*abortFlag)) {
+                    const IdleStep* const steps = idleSteps_[enabledMask];
+                    const int ins = idleCalibIns_[enabledMask];
+                    auto stepMatches = [&](int idx) -> bool {
+                        const IdleStep& st = steps[idx];
+                        if (st.pc != pc || st.atomicCyc == 0xFFu) return false;
+                        if (st.d7Val >= 0 && d[7] != uint32_t(st.d7Val)) return false;
+                        if (st.a4RelA3 != 0u && a[3] != a[4] + uint32_t(st.a4RelA3)) return false;
+                        const uint32_t bSp = uint32_t(int32_t(a[7]) - int32_t(st.spOff));
+                        return bSp >= 0x100100u && bSp <= 0x13FFF0u
+                            && (st.spOff == 0 || loadBe32(ram + (bSp - 0x100000u) - 4u) == 0x001005FEu);
+                    };
+                    int curS = -1;
+                    if (idleLastMask_ == enabledMask && int(idleLastStep_) < ins && stepMatches(int(idleLastStep_))) {
+                        curS = int(idleLastStep_);
+                    }
+                    int si = 0;
+                    while (curS < 0 && si < ins) {
+                        if (stepMatches(si)) {
+                            curS = si;
+                            break;
+                        }
+                        ++si;
+                    }
+                    if (curS >= 0) {
+                        const uint32_t baseSp = uint32_t(int32_t(a[7]) - int32_t(steps[curS].spOff));
+                        const uint32_t bOff = baseSp - 0x100000u;
+                        uint32_t savedA3 = a[3];
+                        uint32_t savedD7 = d[7];
+                        if (steps[curS].spOff == -12) {
+                            savedA3 = loadBe32(ram + bOff - 8u);
+                            savedD7 = loadBe32(ram + bOff - 12u);
+                        }
+                        const int cyc = idleCalibCycles_[enabledMask];
+                        const int fullIters = (maxCycles - elapsed) / cyc;
+                        bool advanced = false;
+                        if (fullIters > 0) {
+                            storeBe32(ram + bOff - 4u, 0x001005FEu);
+                            storeBe32(ram + bOff - 8u, savedA3);
+                            storeBe32(ram + bOff - 12u, savedD7);
+                            if (enabledMask != 0u)
+                                d[0] = tickNow;
+                            sr &= uint16_t(~SR_X);
+                            elapsed += fullIters * cyc;
+                            totalCycles += uint64_t(fullIters) * uint64_t(cyc);
+                            totalInstructions += uint64_t(fullIters) * uint64_t(ins);
+                            advanced = true;
+                        }
+                        while (elapsed < maxCycles) {
+                            const IdleStep& st = steps[curS];
+                            if (st.atomicCyc > 0u) {
+                                if (elapsed + int(st.pre3Cyc) >= maxCycles)
+                                    break;
+                                d[0] = tickNow;
+                                sr &= uint16_t(~SR_X);
+                                elapsed += int(st.atomicCyc);
+                                totalCycles += uint64_t(st.atomicCyc);
+                                totalInstructions += 4u;
+                                curS += 4;
+                                advanced = true;
+                                continue;
+                            }
+                            const int nextS = (curS + 1 == ins) ? 0 : (curS + 1);
+                            const int8_t nextSpOff = steps[nextS].spOff;
+                            if (st.spOff == 0 && nextSpOff == -4)
+                                storeBe32(ram + bOff - 4u, 0x001005FEu);
+                            if (st.spOff == -4 && nextSpOff == -12) {
+                                storeBe32(ram + bOff - 8u, savedA3);
+                                storeBe32(ram + bOff - 12u, savedD7);
+                            }
+                            if (st.loadsD0 != 0u)
+                                d[0] = tickNow;
+                            if (st.clearsX != 0u)
+                                sr &= uint16_t(~SR_X);
+                            elapsed += int(st.cyc);
+                            totalCycles += uint64_t(st.cyc);
+                            totalInstructions += 1u;
+                            curS = nextS;
+                            advanced = true;
+                        }
+                        if (advanced) {
+                            const IdleStep& fin = steps[curS];
+                            pc = fin.pc;
+                            a[7] = uint32_t(int32_t(baseSp) + int32_t(fin.spOff));
+                            a[3] = (fin.a4RelA3 != 0u) ? (a[4] + uint32_t(fin.a4RelA3)) : savedA3;
+                            d[7] = (fin.d7Val >= 0) ? uint32_t(fin.d7Val) : savedD7;
+                            sr = uint16_t((sr & 0xFFF0u) | fin.ccr4);
+                            idleLastMask_ = enabledMask;
+                            idleLastStep_ = uint8_t(curS);
+                            if (elapsed >= maxCycles)
+                                continue;
+                        }
+                    }
+                }
+            }
+        }
         elapsed += step();
+    }
     return elapsed;
 }
 
