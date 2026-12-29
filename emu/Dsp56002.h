@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -197,7 +198,7 @@ private:
     static_assert(sizeof(DecodedOp) == 16, "DecodedOp must be 16 bytes");
     DecodedOp dec_[512]{};
     bool handlersBound_ = false;
-    static constexpr size_t kJitCap = 262144;
+    static constexpr std::size_t kJitCap = 262144;
     void* jitBuf_ = nullptr;
     int (*jitFn_)(Dsp56002*, int, int32_t*) = nullptr;
     void* jitSlots_[512]{};
