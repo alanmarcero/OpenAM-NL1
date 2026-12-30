@@ -189,6 +189,8 @@ private:
     float modDragStartVal_ = 0.0f;
     bool shiftLatched_ = false;
     bool morphLatched_ = false;
+    bool lastPaintedShiftLatched_ = false;
+    bool lastPaintedMorphLatched_ = false;
     bool qwertyEnabled_ = false;
     bool scrollWheelEnabled_ = true;
     int activeMouseKey_ = -1;

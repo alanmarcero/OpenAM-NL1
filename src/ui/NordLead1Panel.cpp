@@ -801,7 +801,8 @@ void NordLead1Panel::refreshSnapshotIfDirty() {
     if (previewOverride_.has_value())
         return;
     const auto next = proc_.getUiSnapshot();
-    bool latchChanged = false;
+    bool latchChanged = (shiftLatched_ != lastPaintedShiftLatched_)
+                     || (morphLatched_ != lastPaintedMorphLatched_);
     if (shiftLatched_ && (next.buttonMask & (1u << OpenAmNl1Processor::BTN_SHIFT)) == 0) {
         shiftLatched_ = false;
         latchChanged = true;
@@ -813,6 +814,8 @@ void NordLead1Panel::refreshSnapshotIfDirty() {
     const uint64_t h = computeUiHash(next);
     if (hasUiHash_ && h == lastUiHash_ && !latchChanged)
         return;
+    lastPaintedShiftLatched_ = shiftLatched_;
+    lastPaintedMorphLatched_ = morphLatched_;
 
     const auto readUnisonPlateState = [&]() -> uint32_t {
         uint32_t st = uint32_t(proc_.midiCc().revision() & 0xFFFFu) << 8;
