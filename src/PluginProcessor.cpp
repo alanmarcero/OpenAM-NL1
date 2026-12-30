@@ -488,9 +488,14 @@ OpenAmNl1Processor::OpenAmNl1Processor()
     unisonSpreadRaw_ = apvts_.getRawParameterValue("openam_unison_spread");
     unisonBodyRaw_ = apvts_.getRawParameterValue("openam_unison_body");
     unisonVintageRaw_ = apvts_.getRawParameterValue("openam_unison_vintage");
+    outputTrimCc_ = midiCc_.findEntry(outputTrimRaw_);
+    unisonOnCc_ = midiCc_.findEntry(unisonOnRaw_);
+    unisonModelCc_ = midiCc_.findEntry(unisonModelRaw_);
     unisonVoicesCc_ = midiCc_.findEntry(unisonVoicesRaw_);
     unisonDetuneCc_ = midiCc_.findEntry(unisonDetuneRaw_);
     unisonSpreadCc_ = midiCc_.findEntry(unisonSpreadRaw_);
+    unisonBodyCc_ = midiCc_.findEntry(unisonBodyRaw_);
+    unisonVintageCc_ = midiCc_.findEntry(unisonVintageRaw_);
     apvts_.addParameterListener("output_trim", this);
     apvts_.addParameterListener("expansion_12v", this);
 
@@ -1185,6 +1190,21 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
     auto* outR = buffer.getNumChannels() > 1 ? buffer.getWritePointer(1) : outL;
 
     if (!board_->hasRom()) {
+        for (const auto metadata : midiMessages) {
+            const auto msg = metadata.getMessage();
+            const int chFilter = rtSettingsAudio_.midiChannelFilter;
+            if (!msg.isSysEx() && chFilter > 0 && msg.getChannel() > 0 && msg.getChannel() != chFilter)
+                continue;
+            if (msg.isControllerOfType(121)) {
+                midiCc_.clearPerformance();
+                continue;
+            }
+            if (msg.isController()) {
+                const int cc = msg.getControllerNumber();
+                if (cc != 120 && cc != 123 && midiCc_.applyCc(cc, msg.getControllerValue()))
+                    lastSession_.markDirty();
+            }
+        }
         if (advanceTapsLocked(numSamples))
             publishUiSnapshot();
         buffer.clear();
@@ -1295,17 +1315,20 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
             continue;
         }
 
-        if (msg.isController() && midiCc_.applyCc(msg.getControllerNumber(), msg.getControllerValue())) {
-            for (size_t i = 0; i < kNumKnobParams; ++i) {
-                const float eff = MidiCcMapping::valueForEntry(knobCcEntries_[i], knobRawPtrs_[i]);
-                board_->setKnobNorm(kKnobParams[i].adcCh, eff);
+        if (msg.isController()) {
+            const int cc = msg.getControllerNumber();
+            if (cc != 120 && cc != 123 && midiCc_.applyCc(cc, msg.getControllerValue())) {
+                for (size_t i = 0; i < kNumKnobParams; ++i) {
+                    const float eff = MidiCcMapping::valueForEntry(knobCcEntries_[i], knobRawPtrs_[i]);
+                    board_->setKnobNorm(kKnobParams[i].adcCh, eff);
+                    if (secondaryBoard_)
+                        secondaryBoard_->setKnobNorm(kKnobParams[i].adcCh, eff);
+                }
                 if (secondaryBoard_)
-                    secondaryBoard_->setKnobNorm(kKnobParams[i].adcCh, eff);
+                    noteRouter_.markBoard1Sync(syncWindowSamples_);
+                lastSession_.markDirty();
+                continue;
             }
-            if (secondaryBoard_)
-                noteRouter_.markBoard1Sync(syncWindowSamples_);
-            lastSession_.markDirty();
-            continue;
         }
 
         if (msg.isNoteOn()) {
@@ -1365,7 +1388,10 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
         renderSegment(numSamples);
 
     // Output gain staging + Analog Unison Ensemble + Optional Post-FX Rack + Safety Limiter
-    outputGainSmoothed_.setTargetValue(outputGainLinear_.load(std::memory_order_relaxed));
+    const float targetOutGain = outputTrimCc_ != nullptr
+        ? std::clamp(MidiCcMapping::valueForEntry(outputTrimCc_, outputTrimRaw_), 0.25f, 4.0f)
+        : outputGainLinear_.load(std::memory_order_relaxed);
+    outputGainSmoothed_.setTargetValue(targetOutGain);
     for (int i = 0; i < numSamples; ++i) {
         const float gain = outputGainSmoothed_.getNextValue();
         outL[i] *= gain;
@@ -1373,15 +1399,15 @@ void OpenAmNl1Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
     }
 
     suite::AnalogUnisonEnsemble::Params uniP;
-    uniP.enabled = unisonOnRaw_ != nullptr && unisonOnRaw_->load(std::memory_order_relaxed) >= 0.5f;
+    uniP.enabled = MidiCcMapping::valueForEntry(unisonOnCc_, unisonOnRaw_) >= 0.5f;
     uniP.model = unisonModelRaw_ != nullptr
-        ? std::clamp(int(std::lround(unisonModelRaw_->load(std::memory_order_relaxed))), 0, 2)
+        ? std::clamp(int(std::lround(MidiCcMapping::valueForEntry(unisonModelCc_, unisonModelRaw_))), 0, 2)
         : 1;
     uniP.voices = std::clamp(int(std::lround(MidiCcMapping::valueForEntry(unisonVoicesCc_, unisonVoicesRaw_))), 2, 12);
     uniP.detuneCents = std::clamp(MidiCcMapping::valueForEntry(unisonDetuneCc_, unisonDetuneRaw_), 0.0f, 50.0f);
     uniP.spread = std::clamp(MidiCcMapping::valueForEntry(unisonSpreadCc_, unisonSpreadRaw_) * 0.01f, 0.0f, 1.0f);
-    uniP.body = (unisonBodyRaw_ == nullptr || unisonBodyRaw_->load(std::memory_order_relaxed) >= 0.5f) ? 1.0f : 0.0f;
-    uniP.vintage = (unisonVintageRaw_ == nullptr || unisonVintageRaw_->load(std::memory_order_relaxed) >= 0.5f) ? 1.0f : 0.0f;
+    uniP.body = (unisonBodyRaw_ == nullptr || MidiCcMapping::valueForEntry(unisonBodyCc_, unisonBodyRaw_) >= 0.5f) ? 1.0f : 0.0f;
+    uniP.vintage = (unisonVintageRaw_ == nullptr || MidiCcMapping::valueForEntry(unisonVintageCc_, unisonVintageRaw_) >= 0.5f) ? 1.0f : 0.0f;
     analogUnison_.process(outL, outR, numSamples, uniP);
 
     postFx_.process(outL, outR, numSamples, rtSettingsAudio_.postFx, bpmForFx);

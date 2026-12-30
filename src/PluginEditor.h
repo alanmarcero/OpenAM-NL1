@@ -52,6 +52,7 @@ private:
     std::unique_ptr<juce::FileChooser> fileChooser_;
 
     bool hoverBarEnabled_ = true;
+    bool wasLearningHover_ = false;
     bool qwertyEnabled_ = false;
     bool auditionActive_ = false;
     uint64_t auditionGen_ = 0;

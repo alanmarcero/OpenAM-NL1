@@ -819,10 +819,10 @@ void NordLead1Panel::refreshSnapshotIfDirty() {
 
     const auto readUnisonPlateState = [&]() -> uint32_t {
         uint32_t st = uint32_t(proc_.midiCc().revision() & 0xFFFFu) << 8;
-        if (const auto* p = proc_.apvts().getRawParameterValue("openam_unison_on"))
-            st |= uint32_t(p->load() >= 0.5f ? 1u : 0u);
-        if (const auto* p = proc_.apvts().getRawParameterValue("openam_unison_model"))
-            st |= uint32_t(std::clamp(int(std::lround(p->load())), 0, 7)) << 1;
+        if (proc_.apvts().getRawParameterValue("openam_unison_on") != nullptr)
+            st |= uint32_t(proc_.midiCc().valueFor("openam_unison_on") >= 0.5f ? 1u : 0u);
+        if (proc_.apvts().getRawParameterValue("openam_unison_model") != nullptr)
+            st |= uint32_t(std::clamp(int(std::lround(proc_.midiCc().valueFor("openam_unison_model"))), 0, 7)) << 1;
         return st;
     };
     const uint32_t nextUnisonPlate = readUnisonPlateState();
@@ -1872,9 +1872,9 @@ void NordLead1Panel::paint(juce::Graphics& g) {
     }
 
     const bool unisonOn = proc_.apvts().getRawParameterValue("openam_unison_on") != nullptr
-                       && proc_.apvts().getRawParameterValue("openam_unison_on")->load() >= 0.5f;
+                       && proc_.midiCc().valueFor("openam_unison_on") >= 0.5f;
     const int unisonModel = proc_.apvts().getRawParameterValue("openam_unison_model") != nullptr
-                          ? std::clamp(int(std::lround(proc_.apvts().getRawParameterValue("openam_unison_model")->load())), 0, 2)
+                          ? std::clamp(int(std::lround(proc_.midiCc().valueFor("openam_unison_model"))), 0, 2)
                           : 1;
 
     for (int i = 0; i < int(knobs_.size()); ++i) {
@@ -2016,11 +2016,19 @@ void NordLead1Panel::mouseMove(const juce::MouseEvent& e) {
             } else if (nb >= 0) {
                 const auto& b = buttons_[size_t(nb)];
                 const auto* hint = "Hardware front-panel button";
+                int cc = -1;
+                bool locked = false;
+                bool learning = false;
                 if (b.hwBit == OpenAmNl1Processor::BTN_SHIFT) hint = "Click to latch Shift. Click the destination list to change wheel routing.";
                 if (b.hwBit == kModWheelDestBtn) hint = "Click to cycle modulation wheel destinations.";
-                if (b.hwBit == kUnisonOnBtn) hint = "Toggle multi-voice Analog Unison Ensemble stage.";
+                if (b.hwBit == kUnisonOnBtn) {
+                    hint = "Toggle multi-voice Analog Unison Ensemble stage; right-click for MIDI Learn / Lock / CC.";
+                    cc = proc_.midiCc().assignment("openam_unison_on");
+                    locked = proc_.midiCc().isLocked("openam_unison_on");
+                    learning = proc_.midiCc().isLearning("openam_unison_on");
+                }
                 if (b.hwBit == kUnisonModelBtn) hint = "Click to cycle Classic / Analog 60% / Analog Full. Right-click for Body & Vintage menu.";
-                onHoverInfo(b.label, "Button", -1, false, false, hint);
+                onHoverInfo(b.label, "Button", cc, locked, learning, hint);
             } else if (nu >= 0) {
                 const auto& ub = utilBtns_[size_t(nu)];
                 if (ub.id == "mode_12v") {

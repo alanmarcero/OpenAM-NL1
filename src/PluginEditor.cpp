@@ -37,10 +37,13 @@ OpenAmNl1Editor::OpenAmNl1Editor(OpenAmNl1Processor& proc)
     addAndMakeVisible(panel_);
     panel_.onHoverInfo = [this](const juce::String& name, const juce::String& val,
                                 int cc, bool locked, bool learning, const juce::String& desc) {
-        if (name.isEmpty() && desc.isEmpty())
+        if (proc_.midiCc().isLearning())
+            return;
+        if (name.isEmpty() && desc.isEmpty()) {
             hoverInfoBar_.clearInfo();
-        else
-            hoverInfoBar_.setInfo(name, val, cc, locked, learning, desc);
+            return;
+        }
+        hoverInfoBar_.setInfo(name, val, cc, locked, learning, desc);
     };
 
     suite::SuiteToolbar::Callbacks tbCb;
@@ -188,6 +191,15 @@ void OpenAmNl1Editor::timerCallback() {
     suiteToolbar_->setAbState(proc_.abActiveSlot());
     suiteToolbar_->updateTelemetry(snap.peakL, snap.peakR, snap.limiterGrDb, snap.clipped,
                                    snap.detectedVoices, snap.cpuLoadPct);
+    if (hoverBarEnabled_ && proc_.midiCc().isLearning()) {
+        hoverInfoBar_.setInfo(proc_.midiCc().learningDisplayName(), "", -1, false, true,
+                              "Listening for incoming MIDI CC (Esc or click banner to cancel)");
+        wasLearningHover_ = true;
+    }
+    if (hoverBarEnabled_ && !proc_.midiCc().isLearning() && wasLearningHover_) {
+        hoverInfoBar_.clearInfo();
+        wasLearningHover_ = false;
+    }
 }
 
 void OpenAmNl1Editor::paint(juce::Graphics& g) {
@@ -227,6 +239,10 @@ void OpenAmNl1Editor::resized() {
 
 bool OpenAmNl1Editor::keyPressed(const juce::KeyPress& key) {
     if (key.isKeyCode(juce::KeyPress::escapeKey)) {
+        if (proc_.midiCc().isLearning()) {
+            proc_.midiCc().cancelLearn();
+            return true;
+        }
         if (patchBrowser_ != nullptr && patchBrowser_->isVisible()) {
             stopBrowserAudition();
             patchBrowser_->setVisible(false);

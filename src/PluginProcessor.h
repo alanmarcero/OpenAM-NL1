@@ -278,9 +278,14 @@ private:
     const std::atomic<float>* unisonSpreadRaw_ = nullptr;
     const std::atomic<float>* unisonBodyRaw_ = nullptr;
     const std::atomic<float>* unisonVintageRaw_ = nullptr;
+    const MidiCcMapping::Entry* outputTrimCc_ = nullptr;
+    const MidiCcMapping::Entry* unisonOnCc_ = nullptr;
+    const MidiCcMapping::Entry* unisonModelCc_ = nullptr;
     const MidiCcMapping::Entry* unisonVoicesCc_ = nullptr;
     const MidiCcMapping::Entry* unisonDetuneCc_ = nullptr;
     const MidiCcMapping::Entry* unisonSpreadCc_ = nullptr;
+    const MidiCcMapping::Entry* unisonBodyCc_ = nullptr;
+    const MidiCcMapping::Entry* unisonVintageCc_ = nullptr;
     float savedOutputTrim_ = 1.85f;
     float savedExpansion12v_ = 1.0f;
     bool savedKnobSnapshotValid_ = false;

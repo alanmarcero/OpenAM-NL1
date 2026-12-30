@@ -519,22 +519,29 @@ int runUiInteractionChecks() {
     std::vector<std::vector<float>> unisonVals;
     const auto groupMenu = proc.midiCc().buildGroupMenu(unisonIds, unisonVals);
     const juce::PopupMenu* lockSubMenu = nullptr;
+    const juce::PopupMenu* learnSubMenu = nullptr;
     juce::PopupMenu::MenuItemIterator groupIt(groupMenu);
     while (groupIt.next()) {
         if (groupIt.getItem().text == "Lock Param")
             lockSubMenu = groupIt.getItem().subMenu.get();
+        if (groupIt.getItem().text == "MIDI Learn")
+            learnSubMenu = groupIt.getItem().subMenu.get();
     }
-    const auto unisonParamsListed = (lockSubMenu == nullptr) ? 0 : std::count_if(unisonIds.begin(), unisonIds.end(), [&](const juce::String& id) {
-        const auto targetName = proc.apvts().getParameter(id)->getName(64);
-        juce::PopupMenu::MenuItemIterator subIt(*lockSubMenu);
-        while (subIt.next()) {
-            if (subIt.getItem().text == targetName)
-                return true;
-        }
-        return false;
-    });
-    check(lockMenuId != 0 && openedGroupMenu && unisonParamsListed == 3,
-          "ANALOG menu's Lock / MIDI CC item opens the menu for model, body and vintage");
+    const auto countUnisonSub = [&](const juce::PopupMenu* sub) {
+        return (sub == nullptr) ? 0 : std::count_if(unisonIds.begin(), unisonIds.end(), [&](const juce::String& id) {
+            const auto targetName = proc.apvts().getParameter(id)->getName(64);
+            juce::PopupMenu::MenuItemIterator subIt(*sub);
+            while (subIt.next()) {
+                if (subIt.getItem().text == targetName)
+                    return true;
+            }
+            return false;
+        });
+    };
+    const auto unisonParamsListed = countUnisonSub(lockSubMenu);
+    const auto unisonLearnListed = countUnisonSub(learnSubMenu);
+    check(lockMenuId != 0 && openedGroupMenu && unisonParamsListed == 3 && unisonLearnListed == 3,
+          "ANALOG menu's Lock / MIDI CC item opens the menu with Lock Param and MIDI Learn for model, body and vintage");
 
     // 7h. setStateInformation without ROM clears latched SHIFT and refreshes snapshot
     juce::MemoryBlock savedState;
@@ -647,6 +654,57 @@ int runUiInteractionChecks() {
         check(!proc.midiCc().hasOverride("filt_freq"),
               "Wave 2C: resetParamToDefault clears CC override even when host param was already at default");
         proc.midiCc().assignCc("filt_freq", -1);
+
+        // Interactive MIDI Learn: arm, ignore CC 120/121/123, capture CC 0 and normal CC through processBlock,
+        // immediate apply, flushHostNotification, unlearn, and Esc banner cancel.
+        {
+            auto sendCcBlock = [&](std::initializer_list<std::pair<int, int>> ccs) {
+                juce::AudioBuffer<float> buf(2, 256);
+                buf.clear();
+                juce::MidiBuffer midi;
+                int pos = 0;
+                for (const auto& kv : ccs)
+                    midi.addEvent(juce::MidiMessage::controllerEvent(1, kv.first, kv.second), pos++);
+                proc.processBlock(buf, midi);
+            };
+
+            proc.midiCc().resetParamToDefault("filt_freq");
+            const float defaultFilt = proc.midiCc().valueFor("filt_freq");
+            const int baseChildren = ed->getNumChildComponents();
+            proc.midiCc().startLearn("filt_freq", ed.get());
+            const bool armedOk = proc.midiCc().isLearning("filt_freq")
+                              && proc.midiCc().learningDisplayName() == "Filter Frequency"
+                              && ed->getNumChildComponents() == baseChildren + 1;
+            sendCcBlock({ { 120, 0 }, { 121, 0 }, { 123, 0 } });
+            const bool ignoredMode = proc.midiCc().isLearning("filt_freq")
+                                  && proc.midiCc().assignment("filt_freq") == -1;
+            sendCcBlock({ { 0, 64 } });
+            const float exp64 = 64.0f / 127.0f;
+            const bool learnedCc0 = !proc.midiCc().isLearning()
+                                 && proc.midiCc().assignment("filt_freq") == 0
+                                 && proc.midiCc().hasMapping(0)
+                                 && std::fabs(proc.midiCc().valueFor("filt_freq") - exp64) < 0.02f
+                                 && proc.midiCc().flushHostNotification()
+                                 && !proc.midiCc().flushHostNotification();
+            proc.midiCc().startLearn("filt_freq", ed.get());
+            sendCcBlock({ { 74, 100 } });
+            const float exp100 = 100.0f / 127.0f;
+            const bool learnedCc74 = !proc.midiCc().isLearning()
+                                  && proc.midiCc().assignment("filt_freq") == 74
+                                  && std::fabs(proc.midiCc().valueFor("filt_freq") - exp100) < 0.02f
+                                  && proc.midiCc().flushHostNotification()
+                                  && !proc.midiCc().hasMapping(0);
+            proc.midiCc().assignCc("filt_freq", -1);
+            const bool unlearnedOk = proc.midiCc().assignment("filt_freq") == -1
+                                  && !proc.midiCc().hasMapping(74)
+                                  && std::fabs(proc.midiCc().valueFor("filt_freq") - defaultFilt) < 0.02f;
+            proc.midiCc().startLearn("filt_freq", ed.get());
+            const bool escCancelled = ed->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey))
+                                   && !proc.midiCc().isLearning()
+                                   && ed->getNumChildComponents() == baseChildren;
+            check(armedOk && ignoredMode && learnedCc0 && learnedCc74 && unlearnedOk && escCancelled,
+                  "MIDI Learn ignores CC 120/121/123, captures CC 0 and normal CC through processBlock with immediate apply, flushHostNotification, unlearn, and Esc banner cancel");
+        }
 
         // Overlay Cmd+Z guard, Esc close, and ExtendedSettingsDialog Interface & HW ROM label height >= 180
         ed->setBrowserOverlayVisible(true);

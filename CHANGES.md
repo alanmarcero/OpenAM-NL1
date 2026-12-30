@@ -1,5 +1,8 @@
 # OpenAM-NL1 changes
 
+## 1.5.2
+- Added top-level `MIDI Learn` / `MIDI Unlearn` items to every parameter right-click menu, an in-editor MIDI Learn status and confirmation banner (Esc or click to cancel), friendly parameter names in the hover info bar while learning, and Channel Mode Message (CC 120-127) guards during MIDI Learn.
+
 ## 1.5.1
 - Fixed the front-panel `MORPH` LED failing to repaint when `BTN_MORPH_SET` or `BTN_SHIFT` latch states toggled on or off without a simultaneous firmware `ledMask` change.
 
